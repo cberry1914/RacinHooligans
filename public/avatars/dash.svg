@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2cc0d1"/><stop offset="1" stop-color="#0c4d63"/></linearGradient>
+    <linearGradient id="j" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7f6ef"/><stop offset="1" stop-color="#cdd6d7"/></linearGradient>
+  </defs>
+  <rect width="160" height="160" rx="28" fill="url(#g)"/>
+  <circle cx="130" cy="128" r="52" fill="#fff" opacity=".08"/>
+  <path d="M-6 36 H58 M-6 50 H40 M-6 64 H26" stroke="#fff" stroke-opacity=".14" stroke-width="5" stroke-linecap="round"/>
+  <path d="M20 160c2-30 22-45 45-50h30c23 5 43 20 45 50z" fill="url(#j)"/>
+  <path d="M20 160c2-26 18-40 38-46l12 20 10-9 10 9 10-9 12 9 12-20c18 7 27 23 29 46z" fill="#1ab3c5"/>
+  <path d="M64 160l16-30 16 30z" fill="#f5f4ec"/>
+  <rect x="67" y="93" width="26" height="28" rx="9" fill="#a96f4b"/>
+  <ellipse cx="80" cy="77" rx="29" ry="34" fill="#c88d66"/>
+  <path d="M51 75c-2-23 10-37 30-37 19 0 31 14 29 37-5-10-10-15-16-19-10 7-24 10-43 9z" fill="#2a1e1a"/>
+  <path d="M52 72c5-13 17-21 33-21 10 0 18 3 24 10-15-2-27 0-38 6-7 3-13 5-19 5z" fill="#3d2c26"/>
+  <path d="M44 74c-8-2-12 2-11 9 1 7 6 10 13 8z" fill="#1b2a33"/><path d="M116 74c8-2 12 2 11 9-1 7-6 10-13 8z" fill="#1b2a33"/>
+  <rect x="45" y="62" width="13" height="27" rx="6" fill="#f4f3ea"/><rect x="102" y="62" width="13" height="27" rx="6" fill="#f4f3ea"/>
+  <path d="M61 74c4-3 10-3 14 0" stroke="#2a1e1a" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+  <path d="M86 74c4-3 10-3 14 0" stroke="#2a1e1a" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+  <ellipse cx="68" cy="82" rx="3.8" ry="4.6" fill="#291c17"/><ellipse cx="92" cy="82" rx="3.8" ry="4.6" fill="#291c17"/>
+  <circle cx="69.3" cy="80.5" r="1.2" fill="#fff"/><circle cx="93.3" cy="80.5" r="1.2" fill="#fff"/>
+  <path d="M80 84c-1 5-1 8 2 9" stroke="#96603f" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+  <path d="M67 99c8 8 18 8 27 0-4 8-9 12-14 12s-10-4-13-12z" fill="#f4f0e4"/>
+  <path d="M67 99c8 8 18 8 27 0" stroke="#7a3a2a" stroke-width="3" stroke-linecap="round" fill="none"/>
+</svg>

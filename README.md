@@ -1,0 +1,79 @@
+# GRIDLINE — Tampa 33610 Kart Racer
+
+A browser kart-racing demo built on the real streets of east Tampa's **33610** ZIP code. Roads, building footprints, land use and elevation come from real map data, so every built-in or custom track follows roads that actually exist inside the demo zone.
+
+## Run it
+
+```bash
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+Production build:
+
+```bash
+npm run build
+npm run preview
+```
+
+## Optional: Google Maps
+
+The demo works fully without a Google Maps key. It uses a bundled 33610 basemap in Track Lab and hides the in-race Street View button.
+
+To turn on the Google Maps basemap and Street View:
+
+1. Create a key in Google Cloud with **Maps JavaScript API** and **Street View** enabled (billing must be active).
+2. Copy `.env.example` to `.env` and set `VITE_GOOGLE_MAPS_API_KEY`.
+3. Restart `npm run dev`.
+
+Flight-style web restrictions on the key should allow your dev or preview origin. If the key fails to load, the app falls back to the bundled map and shows the reason under **Settings → About 33610**.
+
+## Controls (defaults, all remappable in Settings)
+
+| Action | Input |
+| --- | --- |
+| Throttle | `W` |
+| Brake / reverse | `S` |
+| Steer | `A` / `D` |
+| Power slide | hold `Left Shift` + steer; release for a mini-turbo |
+| Hop | `Space` |
+| Reset to road | `R` |
+| Reset camera | `C` |
+| Look around / zoom | drag / scroll wheel on the race view |
+| Pause | `Esc` or `P` |
+
+Settings has separate tabs for **Controls**, **Audio** and **About 33610**. Music and SFX have their own volume sliders.
+
+## How to play
+
+- **Drive** starts at the home screen. Pick a racer, then pick a saved track. Track creation lives only in **Track Lab**, never inside a race.
+- **Racers** have different speed, acceleration, handling, weight and off-road stats. Each drives a simple black stick-figure driver.
+- **Tracks** shows built-in circuits plus your saved custom tracks. Rate a track from 1 to 5 stars and save it as a favorite. Best laps and race records are kept in this browser.
+- **Track Lab** lets you click roads inside the green 33610 zone to drop 3 to 20 pins. Pin 1 is the start/finish; visit every pin in order to complete a lap. Pins are checkpoints, not walls, so you can cut through parking lots and side roads. Find a shortcut that beats the standard pace and you earn a mini-boost at the pin.
+
+## Real data vs. game systems
+
+- **Roads, names, building footprints, land use, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL).
+- **Terrain elevation:** Copernicus DEM samples via Open-Meteo. The renderer applies a 3× visual scale so slopes read at kart speed.
+- **Inferred:** building heights without map tags, facade styles, pothole positions, pavement discoloration and construction zones. These are seeded per road so they are the same every run.
+- **Arcade systems:** drift charge and mini-turbo tiers, AI racers, checkpoint radius, shortcut bonus, rubber-banding and surface grip/speed multipliers.
+
+Bundled map data lives in `public/data/tampa33610.json` and covers roughly `-82.410..-82.354` longitude and `27.977..28.006` latitude. To rebuild it from live sources (needs network access):
+
+```bash
+npm run data
+```
+
+The script caches its OSM XML and elevation responses under `scripts/.cache/`.
+
+## Project layout
+
+- `src/main.ts`, `src/styles.css` — app shell, home, racers, tracks, settings, modals.
+- `src/editor.ts` — Track Lab screen and its canvas / Google Maps basemap.
+- `src/game/race.ts` — race loop, physics, AI, HUD and results.
+- `src/game/world.ts`, `textures.ts`, `kart.ts`, `minimap.ts`, `audio.ts` — 3D world, generated textures, kart model, minimap and synthesised Web Audio.
+- `src/map/` — projection helpers, road graph and Google Maps loader.
+- `src/data/tracks.ts`, `src/state.ts` — racers, built-in track definitions and local persistence.
+- `public/` — bundled map data, racer avatars, hero artwork and favicon.
