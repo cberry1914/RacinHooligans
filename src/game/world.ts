@@ -35,6 +35,9 @@ export interface BuildingHit {
   hit: boolean; nx: number; nz: number; depth: number; name: string;
 }
 
+interface SolidProp { x: number; z: number; r: number; name: string; }
+interface SpeedHump { x: number; z: number; tx: number; tz: number; hw: number; }
+
 interface RoadCondition { discolor: number; construction: boolean; potholeRate: number; }
 
 interface RoadSeg {
@@ -168,6 +171,16 @@ export class RaceWorld {
   private potholes: Pothole[] = [];
   private potholeGrid = new Map<string, Pothole[]>();
   private potholeCell = 24;
+  // Real street objects mapped in OpenStreetMap: trees, lamps, speed humps and parked cars.
+  private realTrees: { x: number; z: number; palm: boolean }[] = [];
+  private realLamps: { x: number; z: number }[] = [];
+  private humps: SpeedHump[] = [];
+  private humpGrid = new Map<string, SpeedHump[]>();
+  private humpCell = 16;
+  private solidGrid = new Map<string, SolidProp[]>();
+  private solidCell = 16;
+  private solidCount = 0;
+  private carCount = 0;
   private routeSamples: Vec2[] = [];
   private minElev: number;
   private elevScale = 3;
@@ -208,8 +221,11 @@ export class RaceWorld {
     this.buildAreas();
     this.buildRoads();
     this.buildBuildings();
+    this.collectStreetProps();
     this.buildPotholesAndPatches();
+    this.buildSpeedHumps();
     this.buildTrees();
+    this.buildParkedCars();
     this.buildStreetlights();
     this.buildTrafficSignals();
     this.buildPins();
@@ -748,6 +764,126 @@ export class RaceWorld {
     return best;
   }
 
+  // ---------------------------------------------------------------- real street objects
+  /** Reads the OpenStreetMap street objects (trees, lamps, speed humps) that sit near this track. */
+  private collectStreetProps() {
+    const list = this.data.props || [];
+    const marginX = this.terrainHalfW - 18, marginZ = this.terrainHalfD - 18;
+    for (const p of list) {
+      const ll = project(p[2], p[1]);
+      if (Math.abs(ll.x - this.worldCenter.x) > marginX || Math.abs(ll.z - this.worldCenter.z) > marginZ) continue;
+      if (!this.nearRoute(ll.x, ll.z, this.sceneryNear - 15)) continue;
+      if (p[0] === 0 || p[0] === 1) {
+        this.realTrees.push({ x: ll.x, z: ll.z, palm: p[0] === 1 });
+      } else if (p[0] === 2) {
+        this.realLamps.push({ x: ll.x, z: ll.z });
+      } else if (p[0] === 3) {
+        // Snap the speed hump onto the nearest road centreline and keep its direction.
+        let best: RoadSeg | null = null, bestD = 7 * 7, bestQ = { x: ll.x, z: ll.z, d2: 0 };
+        for (const seg of this.segsNear(ll.x, ll.z)) {
+          const q = nearestOnSegment(ll.x, ll.z, seg.ax, seg.az, seg.bx, seg.bz);
+          if (q.d2 < bestD) { bestD = q.d2; best = seg; bestQ = q; }
+        }
+        if (!best) continue;
+        const dx = best.bx - best.ax, dz = best.bz - best.az, l = Math.hypot(dx, dz) || 1;
+        const hump: SpeedHump = { x: bestQ.x, z: bestQ.z, tx: dx / l, tz: dz / l, hw: best.hw };
+        this.humps.push(hump);
+        this.humpGridAdd(hump);
+      }
+    }
+  }
+
+  private humpGridAdd(h: SpeedHump) {
+    const pad = h.hw + 2;
+    const minX = Math.floor((h.x - pad) / this.humpCell), maxX = Math.floor((h.x + pad) / this.humpCell);
+    const minZ = Math.floor((h.z - pad) / this.humpCell), maxZ = Math.floor((h.z + pad) / this.humpCell);
+    for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+      const key = `${gx},${gz}`;
+      let arr = this.humpGrid.get(key);
+      if (!arr) { arr = []; this.humpGrid.set(key, arr); }
+      arr.push(h);
+    }
+  }
+
+  /** True when the point sits on a mapped speed hump. */
+  bumpAt(x: number, z: number): boolean {
+    const arr = this.humpGrid.get(`${Math.floor(x / this.humpCell)},${Math.floor(z / this.humpCell)}`);
+    if (!arr) return false;
+    for (const h of arr) {
+      const dx = x - h.x, dz = z - h.z;
+      const along = dx * h.tx + dz * h.tz;
+      const lateral = Math.abs(dx * -h.tz + dz * h.tx);
+      if (Math.abs(along) < 1.15 && lateral < h.hw - 0.25) return true;
+    }
+    return false;
+  }
+
+  private registerSolid(x: number, z: number, r: number, name: string) {
+    const s: SolidProp = { x, z, r, name };
+    this.solidCount++;
+    const minX = Math.floor((x - r) / this.solidCell), maxX = Math.floor((x + r) / this.solidCell);
+    const minZ = Math.floor((z - r) / this.solidCell), maxZ = Math.floor((z + r) / this.solidCell);
+    for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+      const key = `${gx},${gz}`;
+      let arr = this.solidGrid.get(key);
+      if (!arr) { arr = []; this.solidGrid.set(key, arr); }
+      arr.push(s);
+    }
+  }
+
+  /** Round solid things a kart can hit: tree trunks, lamp poles and parked cars. */
+  resolveProps(x: number, z: number, radius: number): BuildingHit {
+    const cx = Math.floor(x / this.solidCell), cz = Math.floor(z / this.solidCell);
+    let best: BuildingHit = { hit: false, nx: 0, nz: 0, depth: 0, name: '' };
+    for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+      const arr = this.solidGrid.get(`${ix},${iz}`);
+      if (!arr) continue;
+      for (const s of arr) {
+        const dx = x - s.x, dz = z - s.z, d = Math.hypot(dx, dz), min = s.r + radius;
+        if (d >= min) continue;
+        const depth = min - d;
+        if (depth > best.depth) {
+          const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+          best = { hit: true, nx, nz, depth, name: s.name };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Distance from a point to the marked route, in metres. */
+  private routeDist(x: number, z: number): number {
+    let best = Infinity;
+    for (const leg of this.track.legs) {
+      let prev = project(leg.points[0].lat, leg.points[0].lng);
+      for (let i = 1; i < leg.points.length; i++) {
+        const cur = project(leg.points[i].lat, leg.points[i].lng);
+        const q = nearestOnSegment(x, z, prev.x, prev.z, cur.x, cur.z);
+        if (q.d2 < best) best = q.d2;
+        prev = cur;
+      }
+    }
+    return Math.sqrt(best);
+  }
+
+  private buildSpeedHumps() {
+    const list = this.humps.filter((h) => this.nearRoute(h.x, h.z, 300));
+    if (!list.length) return;
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xd8b23c, roughness: 0.8 });
+    const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+    const dummy = new THREE.Object3D();
+    list.forEach((h, i) => {
+      const yaw = Math.atan2(h.tx, h.tz);
+      dummy.position.set(h.x, this.heightAt(h.x, h.z) + 0.1, h.z);
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(h.hw * 2 - 0.5, 0.14, 0.95);
+      dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+    });
+    mesh.castShadow = false; mesh.receiveShadow = true;
+    this.scene.add(mesh);
+  }
+
   // ---------------------------------------------------------------- damage decals / potholes / cones
   private buildPotholesAndPatches() {
     const darkPatch = new GeoBuilder(), wornPatch = new GeoBuilder(), orangePatch = new GeoBuilder();
@@ -896,22 +1032,35 @@ export class RaceWorld {
       for (const t of palms) if ((t.x - x) ** 2 + (t.z - z) ** 2 < minDist * minDist) return true;
       return false;
     };
-    const tryAdd = (x: number, z: number, forcePalm = false) => {
-      if (oaks.length + palms.length >= 440) return;
+    const tryAdd = (x: number, z: number, forcePalm = false, real = false) => {
+      if (oaks.length + palms.length >= 560) return;
       if (Math.abs(x - this.worldCenter.x) > this.terrainHalfW - 25 || Math.abs(z - this.worldCenter.z) > this.terrainHalfD - 25) return;
       if (!this.nearRoute(x, z, this.sceneryNear - 20)) return;
-      if (occupied(x, z, 5.5)) return;
+      if (occupied(x, z, real ? 3.6 : 5.5)) return;
       const sq = this.surfaceAt(x, z);
-      if (sq.surface !== 'grass') return;
-      const hit = this.resolveBuildings(x, z, this.heightAt(x, z) + 1.5, 2.6);
+      if (real) {
+        // Real trees may sit in sidewalk cut-outs or parking islands, but never on the drive lane or the racing line.
+        if (sq.onRoad) return;
+        if (this.routeDist(x, z) < 5.5) return;
+      } else if (sq.surface !== 'grass') return;
+      const hit = this.resolveBuildings(x, z, this.heightAt(x, z) + 1.5, real ? 2.2 : 2.6);
       if (hit.hit) return;
+      if (this.resolveProps(x, z, 1.8).hit) return;
       const y = this.heightAt(x, z);
       const isPalm = forcePalm || rng() < 0.2;
-      if (isPalm) palms.push({ x, y, z, h: 5.2 + rng() * 3.4, rot: rng() * TAU });
-      else oaks.push({ x, y, z, h: 2.1 + rng() * 1.8, r: 2.1 + rng() * 1.9, shade: rng() });
+      if (isPalm) {
+        palms.push({ x, y, z, h: 5.2 + rng() * 3.4, rot: rng() * TAU });
+        this.registerSolid(x, z, 0.36, 'Palm tree');
+      } else {
+        oaks.push({ x, y, z, h: 2.1 + rng() * 1.8, r: 2.1 + rng() * 1.9, shade: rng() });
+        this.registerSolid(x, z, 0.5, 'Tree');
+      }
     };
 
-    // Roadside trees: alternate sides along the standard route.
+    // Real trees mapped on OpenStreetMap come first so the street layout matches the ground truth.
+    for (const t of this.realTrees) tryAdd(t.x, t.z, t.palm, true);
+
+    // Roadside trees: fill gaps along the standard route.
     for (const leg of this.track.legs) {
       let prev = project(leg.points[0].lat, leg.points[0].lng);
       let acc = 0;
@@ -925,7 +1074,7 @@ export class RaceWorld {
         while (s < d) {
           const bx = prev.x + tx * s, bz = prev.z + tz * s;
           for (const side of [-1, 1]) {
-            if (rng() < 0.56) {
+            if (rng() < 0.42) {
               const off = 7.5 + rng() * 10;
               tryAdd(bx + nx * off * side + (rng() - 0.5) * 3, bz + nz * off * side + (rng() - 0.5) * 3, false);
             }
@@ -1012,9 +1161,80 @@ export class RaceWorld {
     addPalmInstances();
   }
 
+  // ---------------------------------------------------------------- parked cars
+  /** Parked cars in lots near the route. They match the real lots and act as hazards. */
+  private buildParkedCars() {
+    const rng = seededRandom(77123);
+    const cars: { x: number; y: number; z: number; rot: number; color: number }[] = [];
+    const palette = [0xb8bcc0, 0x2c3238, 0xd8d5ce, 0x7d1f1f, 0x274a7a, 0x5c6a5e, 0x1c1c1c, 0xc9a23a, 0x8a8f96];
+    for (const pk of this.parkingPolys) {
+      const c = polygonCentroid(pk.poly);
+      if (!this.nearRoute(c.x, c.z, 190)) continue;
+      const w = pk.maxX - pk.minX, d = pk.maxZ - pk.minZ;
+      if (w < 8 || d < 8) continue;
+      const alongX = w >= d;
+      const stepA = 5.6, stepB = 6.4;
+      const a0 = (alongX ? pk.minX : pk.minZ) + stepA * 0.5, a1 = alongX ? pk.maxX : pk.maxZ;
+      const b0 = (alongX ? pk.minZ : pk.minX) + stepB * 0.5, b1 = alongX ? pk.maxZ : pk.maxX;
+      for (let a = a0; a < a1 && cars.length < 110; a += stepA) {
+        for (let b = b0; b < b1 && cars.length < 110; b += stepB) {
+          if (rng() > 0.34) continue;
+          const x = alongX ? a : b, z = alongX ? b : a;
+          if (!pointInPolygon(x, z, pk.poly)) continue;
+          const sq = this.surfaceAt(x, z);
+          if (sq.onRoad) continue;
+          if (this.routeDist(x, z) < 6.5) continue;
+          if (this.resolveBuildings(x, z, this.heightAt(x, z) + 1, 2.0).hit) continue;
+          if (this.resolveProps(x, z, 2.2).hit) continue;
+          const rot = (alongX ? 0 : Math.PI / 2) + (rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * 0.08;
+          cars.push({ x, y: this.heightAt(x, z), z, rot, color: palette[Math.floor(rng() * palette.length)] });
+          this.registerSolid(x, z, 1.55, 'Parked car');
+        }
+      }
+    }
+    this.carCount = cars.length;
+    if (!cars.length) return;
+    const bodyGeo = new THREE.BoxGeometry(4.1, 0.72, 1.78); bodyGeo.translate(0, 0.68, 0);
+    const cabinGeo = new THREE.BoxGeometry(2.1, 0.62, 1.6); cabinGeo.translate(-0.15, 1.3, 0);
+    const baseGeo = new THREE.BoxGeometry(4.16, 0.26, 1.82); baseGeo.translate(0, 0.24, 0);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.35 });
+    const cabinMat = new THREE.MeshStandardMaterial({ color: 0x1f2830, roughness: 0.2, metalness: 0.5 });
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.9 });
+    const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, cars.length);
+    const cabins = new THREE.InstancedMesh(cabinGeo, cabinMat, cars.length);
+    const bases = new THREE.InstancedMesh(baseGeo, baseMat, cars.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    cars.forEach((c, i) => {
+      dummy.position.set(c.x, c.y, c.z); dummy.rotation.set(0, c.rot, 0); dummy.scale.setScalar(1); dummy.updateMatrix();
+      bodies.setMatrixAt(i, dummy.matrix); cabins.setMatrixAt(i, dummy.matrix); bases.setMatrixAt(i, dummy.matrix);
+      col.setHex(c.color); bodies.setColorAt(i, col);
+    });
+    bodies.castShadow = true; cabins.castShadow = true; bodies.receiveShadow = true;
+    this.scene.add(bodies, cabins, bases);
+  }
+
   // ---------------------------------------------------------------- streetlights
   private buildStreetlights() {
     const lights: { x: number; y: number; z: number; inX: number; inZ: number }[] = [];
+    // Real lamp posts mapped on OpenStreetMap come first.
+    for (const rl of this.realLamps) {
+      let bestSeg: RoadSeg | null = null, bestD = 10 * 10, bestQ = { x: rl.x, z: rl.z, d2: 0 };
+      for (const seg of this.segsNear(rl.x, rl.z)) {
+        if (!seg.major || seg.hw < 2.6) continue;
+        const q = nearestOnSegment(rl.x, rl.z, seg.ax, seg.az, seg.bx, seg.bz);
+        if (q.d2 < bestD) { bestD = q.d2; bestSeg = seg; bestQ = q; }
+      }
+      if (!bestSeg) continue;
+      if (!this.nearRoute(rl.x, rl.z, 280)) continue;
+      const dx = bestQ.x - rl.x, dz = bestQ.z - rl.z, d = Math.hypot(dx, dz) || 1;
+      lights.push({ x: rl.x, y: this.heightAt(rl.x, rl.z), z: rl.z, inX: dx / d, inZ: dz / d });
+      this.registerSolid(rl.x, rl.z, 0.28, 'Street lamp');
+    }
+    const nearExisting = (x: number, z: number, minDist: number) => {
+      for (const l of lights) if ((l.x - x) ** 2 + (l.z - z) ** 2 < minDist * minDist) return true;
+      return false;
+    };
     for (let ri = 0; ri < this.data.roads.length; ri++) {
       if (!this.corridor[ri]) continue;
       const road = this.data.roads[ri];
@@ -1023,7 +1243,7 @@ export class RaceWorld {
       const frames = this.ribbonFrames(pts);
       const hw = road[3] / 2;
       let cum = 0, next = 20;
-      for (let i = 1; i < pts.length && lights.length < 260; i++) {
+      for (let i = 1; i < pts.length && lights.length < 320; i++) {
         const a = pts[i - 1], b = pts[i], len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 1e-5) continue;
         while (next <= cum + len) {
@@ -1033,7 +1253,10 @@ export class RaceWorld {
             const f = frames[i];
             const side = (Math.floor(next / 42) % 2 === 0) ? 1 : -1;
             const px = x + f.nx * (hw + 1.3) * side, pz = z + f.nz * (hw + 1.3) * side;
-            lights.push({ x: px, y: this.heightAt(px, pz), z: pz, inX: -f.nx * side, inZ: -f.nz * side });
+            if (!nearExisting(px, pz, 26) && !this.resolveProps(px, pz, 0.5).hit) {
+              lights.push({ x: px, y: this.heightAt(px, pz), z: pz, inX: -f.nx * side, inZ: -f.nz * side });
+              this.registerSolid(px, pz, 0.28, 'Street lamp');
+            }
             next += 46 + (road[9] % 9);
           } else next += 55;
         }
@@ -1329,6 +1552,11 @@ export class RaceWorld {
 
   get roadCount(): number { return this.data.roads.length; }
   get potholeCount(): number { return this.potholes.length; }
+  get solidPropCount(): number { return this.solidCount; }
+  get parkedCarCount(): number { return this.carCount; }
+  get humpCount(): number { return this.humps.length; }
+  get realTreeCount(): number { return this.realTrees.length; }
+  get realLampCount(): number { return this.realLamps.length; }
   get corridorFlags(): Uint8Array { return this.corridor; }
 
   setPinVisible(i: number, visible: boolean) {

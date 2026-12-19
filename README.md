@@ -28,7 +28,7 @@ To turn on the Google Maps basemap and Street View:
 2. Copy `.env.example` to `.env` and set `VITE_GOOGLE_MAPS_API_KEY`.
 3. Restart `npm run dev`.
 
-Flight-style web restrictions on the key should allow your dev or preview origin. If the key fails to load, the app falls back to the bundled map and shows the reason under **Settings → About 33610**.
+HTTP referrer restrictions on the key should allow your dev or preview origin. If the key fails to load, the app falls back to the bundled map and shows the reason under **Settings → About 33610**.
 
 ## Controls (defaults, all remappable in Settings)
 
@@ -55,7 +55,8 @@ Settings has separate tabs for **Controls**, **Audio** and **About 33610**. Musi
 
 ## Real data vs. game systems
 
-- **Roads, names, building footprints, land use, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL).
+- **Roads, names, lane counts, road width, building footprints, land use, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL). Road width follows the mapped lane count: 3.6 m lanes on arterials, 3.0–3.4 m lanes on local streets, plus a curb or shoulder allowance. A mapped `width` tag wins over the lane estimate.
+- **Real street objects:** mapped trees (oak-like and palm), street lamps, speed humps and parked cars in real parking lots. Trees, lamp posts and parked cars are solid: you can hit them. Speed humps give a small hop and cost a little speed.
 - **Terrain elevation:** Copernicus DEM samples via Open-Meteo. The renderer applies a 3× visual scale so slopes read at kart speed.
 - **Inferred:** building heights without map tags, facade styles, pothole positions, pavement discoloration and construction zones. These are seeded per road so they are the same every run.
 - **Arcade systems:** drift charge and mini-turbo tiers, AI racers, checkpoint radius, shortcut bonus, rubber-banding and surface grip/speed multipliers.
@@ -66,7 +67,7 @@ Bundled map data lives in `public/data/tampa33610.json` and covers roughly `-82.
 npm run data
 ```
 
-The script caches its OSM XML and elevation responses under `scripts/.cache/`.
+The script caches its OSM XML, elevation responses and Overpass street-object responses under `scripts/.cache/`. Street objects come from the Overpass API; if the download fails, the script keeps the generated trees and lamps. Google Street View is not used at build time: the live Street View panel needs a Google Maps key (see above).
 
 ## Project layout
 

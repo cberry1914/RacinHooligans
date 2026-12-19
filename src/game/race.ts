@@ -43,7 +43,7 @@ interface Racer {
   // player physics
   steerInput: number; steerVisual: number; wheelSpin: number; grounded: boolean;
   drifting: boolean; driftDir: number; driftCharge: number; driftTier: number;
-  boostTimer: number; boostPower: number; potholeCooldown: number; hopCooldown: number;
+  boostTimer: number; boostPower: number; potholeCooldown: number; hopCooldown: number; bumpCooldown: number;
   shake: number; offRouteTime: number; legStartTime: number; topSpeed: number; shortcuts: number;
   // race state
   finished: boolean; finishTime: number | null; lap: number; lapTimes: number[]; lapStart: number;
@@ -382,7 +382,7 @@ export class RaceSession {
         def, id: def.id, name: def.name, avatar: def.avatar, color: colorHex(def.kartColor), isAI, x: 0, z: 0, y: 0, vx: 0, vz: 0, vy: 0, vF: 0, heading: 0, speed: 0,
         model, steerInput: 0, steerVisual: 0, wheelSpin: 0, grounded: true,
         drifting: false, driftDir: 0, driftCharge: 0, driftTier: 0,
-        boostTimer: 0, boostPower: 0, potholeCooldown: 0, hopCooldown: 0,
+        boostTimer: 0, boostPower: 0, potholeCooldown: 0, hopCooldown: 0, bumpCooldown: 0,
         shake: 0, offRouteTime: 0, legStartTime: 0, topSpeed: 0, shortcuts: 0,
         finished: false, finishTime: null, lap: 0, lapTimes: [], lapStart: 0,
         nextPin: 1, pinsHit: 1, legIndex: 0, legDist: 0, progress: 0, rank: 1, lastSurface: null, lastLap: null,
@@ -427,7 +427,7 @@ export class RaceSession {
       r.heading = Math.atan2(s.tx, s.tz);
       r.vx = 0; r.vz = 0; r.vy = 0; r.vF = 0; r.speed = 0; r.grounded = true;
       r.steerInput = 0; r.steerVisual = 0; r.drifting = false; r.driftDir = 0; r.driftCharge = 0; r.driftTier = 0;
-      r.boostTimer = 0; r.boostPower = 0; r.potholeCooldown = 0; r.hopCooldown = 0; r.shake = 0;
+      r.boostTimer = 0; r.boostPower = 0; r.potholeCooldown = 0; r.hopCooldown = 0; r.bumpCooldown = 0; r.shake = 0;
       r.offRouteTime = 0; r.legStartTime = 0; r.topSpeed = 0; r.shortcuts = 0;
       r.finished = false; r.finishTime = null; r.lap = 0; r.lapTimes = []; r.lapStart = 0; r.lastLap = null;
       r.nextPin = 1; r.pinsHit = 1; r.legIndex = 0; r.legDist = along; r.progress = along / Math.max(1, leg.length); r.rank = slot + 1;
@@ -701,7 +701,7 @@ export class RaceSession {
     p.x = s.x; p.z = s.z; p.y = this.world.heightAt(s.x, s.z);
     p.heading = Math.atan2(s.tx, s.tz);
     p.vx = 0; p.vz = 0; p.vF = 0; p.vy = 0; p.grounded = true; p.steerInput = 0; p.steerVisual = 0;
-    p.drifting = false; p.driftCharge = 0; p.driftTier = 0; p.boostTimer = 0; p.boostPower = 0;
+    p.drifting = false; p.driftCharge = 0; p.driftTier = 0; p.boostTimer = 0; p.boostPower = 0; p.bumpCooldown = 0;
     this.showToast('RESET TO STANDARD ROUTE', 1.2);
   }
 
@@ -724,6 +724,7 @@ export class RaceSession {
     r.steerInput += (rawSteer - r.steerInput) * Math.min(1, dt * 9);
     r.potholeCooldown = Math.max(0, r.potholeCooldown - dt);
     r.hopCooldown = Math.max(0, r.hopCooldown - dt);
+    r.bumpCooldown = Math.max(0, r.bumpCooldown - dt);
     r.shake = Math.max(0, r.shake - dt * 2.6);
     r.boostTimer = Math.max(0, r.boostTimer - dt);
     if (r.boostTimer <= 0) r.boostPower = 0;
@@ -831,8 +832,21 @@ export class RaceSession {
       }
     }
 
-    // Building collisions.
-    const hit = this.world.resolveBuildings(r.x, r.z, r.y + 0.8, 0.95);
+    // Mapped speed humps: a small hop and a speed loss.
+    if (r.grounded && r.bumpCooldown <= 0 && Math.abs(vF) > 5 && this.world.bumpAt(r.x, r.z)) {
+      r.bumpCooldown = 0.9;
+      vF *= 0.9;
+      r.vx *= 0.9; r.vz *= 0.9; r.vF = vF;
+      r.vy = 2.2; r.grounded = false; r.y += 0.03;
+      r.shake = Math.max(r.shake, 0.3);
+      audio.sfx('bump');
+      this.showToast('SPEED HUMP', 0.85, 'warn');
+    }
+
+    // Building and street-object collisions (trees, lamp posts, parked cars).
+    const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.8, 0.95);
+    const pHit = this.world.resolveProps(r.x, r.z, 0.95);
+    const hit = bHit.depth >= pHit.depth ? bHit : pHit;
     if (hit.hit) {
       r.x += hit.nx * hit.depth; r.z += hit.nz * hit.depth;
       const inward = r.vx * hit.nx + r.vz * hit.nz;

@@ -94,21 +94,123 @@ const DRIVABLE = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary
 const DIRT = new Set(['dirt', 'earth', 'ground', 'mud', 'unpaved', 'compacted', 'sand', 'clay']);
 const GRASS = new Set(['grass', 'grassland', 'turf']);
 
+// Road width from the lane count, the way a map user reads it.
+// US lane widths: 3.6 m (12 ft) on arterials, about 3.2 m on neighborhood streets.
+// Add a shoulder / curb allowance that shrinks on small streets.
+// A 'width' tag, when mapped, wins over the lane estimate.
+const ROAD_WIDTH_SPEC = {
+  motorway: { lane: 3.6, edge: 1.4, lanes: 2 }, trunk: { lane: 3.6, edge: 1.4, lanes: 2 },
+  primary: { lane: 3.6, edge: 1.0, lanes: 2 }, secondary: { lane: 3.6, edge: 1.0, lanes: 2 },
+  tertiary: { lane: 3.4, edge: 0.8, lanes: 2 }, unclassified: { lane: 3.4, edge: 0.8, lanes: 2 },
+  residential: { lane: 3.2, edge: 0.6, lanes: 2 }, living_street: { lane: 3.0, edge: 0.4, lanes: 2 },
+  road: { lane: 3.3, edge: 0.8, lanes: 2 }, service: { lane: 3.0, edge: 0.4, lanes: 1 },
+  track: { lane: 3.0, edge: 0.2, lanes: 1 },
+  motorway_link: { lane: 3.6, edge: 0.8, lanes: 1 }, trunk_link: { lane: 3.6, edge: 0.8, lanes: 1 },
+  primary_link: { lane: 3.5, edge: 0.8, lanes: 1 }, secondary_link: { lane: 3.4, edge: 0.8, lanes: 1 },
+  tertiary_link: { lane: 3.3, edge: 0.6, lanes: 1 },
+};
+
 function roadWidth(t, cls) {
+  const spec = ROAD_WIDTH_SPEC[cls] || ROAD_WIDTH_SPEC.road;
+  const rawWidth = parseFloat(String(t.width || '').replace(',', '.'));
+  const widthTag = stripUnits(t.width);
+  if (Number.isFinite(widthTag) && widthTag >= 2.5 && widthTag <= 30) return { width: round(widthTag, 1), lanes: laneCount(t, spec) };
+  void rawWidth;
+  const lanes = laneCount(t, spec);
+  let w = lanes * spec.lane + spec.edge;
+  // A parking lane on a residential street adds real width.
+  if (t.parking && /lane|parallel/.test(String(t.parking)) && spec.edge < 0.9) w += 1.2;
+  w = Math.max(3.6, Math.min(20, w));
+  return { width: round(w, 1), lanes };
+}
+
+function stripUnits(v) {
+  const s = String(v || '').trim().toLowerCase();
+  if (!s) return NaN;
+  const m = s.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(ft|feet|')?$/);
+  if (!m) return NaN;
+  const n = parseFloat(m[1].replace(',', '.'));
+  return m[2] ? n * 0.3048 : n;
+}
+
+function laneCount(t, spec) {
   const lanesTag = String(t.lanes || '').split(';')[0];
   let lanes = Number(lanesTag);
-  if (!Number.isFinite(lanes) || lanes < 1) lanes = 0;
-  if (lanes > 8) lanes = 8;
-  if (lanes > 0) {
-    const w = cls === 'service' ? Math.max(3.8, lanes * 3.0 + 0.5) : Math.max(4, lanes * 3.2 + 0.8);
-    return round(Math.min(w, 18), 1);
+  if (!Number.isFinite(lanes) || lanes < 1) lanes = spec.lanes;
+  return Math.max(1, Math.min(8, Math.round(lanes)));
+}
+
+// Real street objects: trees, street lamps and traffic calming (speed humps).
+// Pulled from OpenStreetMap through the Overpass API and cached in scripts/.cache.
+async function fetchProps() {
+  const cache = path.join(ROOT, 'scripts', '.cache', 'props-overpass.json');
+  fs.mkdirSync(path.dirname(cache), { recursive: true });
+  if (fs.existsSync(cache) && fs.statSync(cache).size > 5000) return JSON.parse(fs.readFileSync(cache, 'utf8'));
+  const bbox = `${BBOX.south},${BBOX.west},${BBOX.north},${BBOX.east}`;
+  const query = `[out:json][timeout:120];
+(
+  nwr["natural"="tree"](${bbox});
+  nwr["natural"="palm"](${bbox});
+  nwr["highway"="street_lamp"](${bbox});
+  nwr["traffic_calming"](${bbox});
+);
+out center tags;`;
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  ];
+  for (const url of endpoints) {
+    try {
+      console.log(`Fetching street objects from Overpass (${new URL(url).host})...`);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'User-Agent': 'GridlineKartDemo/1.0 (offline demo build)', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: AbortSignal.timeout(130000),
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      if (!Array.isArray(json.elements)) continue;
+      fs.writeFileSync(cache, JSON.stringify(json));
+      return json;
+    } catch (err) {
+      console.warn('Overpass failed:', err instanceof Error ? err.message : String(err));
+    }
   }
-  const base = {
-    motorway: 11.5, trunk: 10.5, primary: 9.2, secondary: 8.6, tertiary: 7.6, unclassified: 6.2,
-    residential: 6.2, service: 4.4, living_street: 5, road: 6, motorway_link: 6.5, trunk_link: 6.5,
-    primary_link: 6, secondary_link: 5.6, tertiary_link: 5.4, track: 4.6,
-  }[cls] || 6;
-  return base;
+  console.warn('No street objects downloaded. The map will keep its generated trees and lamps.');
+  return { elements: [] };
+}
+
+const PALM_RE = /palm|washingtonia|sabal|phoenix|syagrus|butia|roystonea|cocos|arecaceae/i;
+function herbSeed(n) {
+  let h = 2166136261 ^ Number(n || 0);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h >>> 0) % 1000;
+}
+
+function collectProps(elements) {
+  // [kind, lng, lat, aux]  kind: 0 oak-like tree, 1 palm, 2 street lamp, 3 speed hump
+  const props = [];
+  for (const el of elements) {
+    const t = el.tags || {};
+    const lat = el.lat ?? el.center?.lat, lng = el.lon ?? el.center?.lon;
+    if (lat == null || lng == null) continue;
+    if (t.natural === 'tree' || t.natural === 'palm') {
+      const name = `${t.species || ''} ${t.genus || ''} ${t.taxonomy || ''} ${t.leaf_type || ''}`;
+      let palm = t.natural === 'palm' || PALM_RE.test(name);
+      if (!palm && !t.species && !t.genus) palm = herbSeed(el.id) < 150;
+      else if (!palm && /palm|fan|feather/i.test(`${t.leaf_type || ''} ${t.species || ''}`)) palm = true;
+      props.push([palm ? 1 : 0, round(lng), round(lat), Math.min(9, Math.max(2, Math.round(Number(t.height) || 0)))]);
+    } else if (t.highway === 'street_lamp') {
+      props.push([2, round(lng), round(lat), 0]);
+    } else if (t.traffic_calming) {
+      const kind = String(t.traffic_calming);
+      if (kind === 'bump' || kind === 'hump' || kind === 'table' || kind === 'yes') {
+        props.push([3, round(lng), round(lat), 0]);
+      }
+    }
+  }
+  return props;
 }
 
 function chooseSurface(t, cls) {
@@ -206,11 +308,11 @@ async function main() {
       const pts = rawPts.map((p) => [round(p[0]), round(p[1])]);
       if (len < 7) continue;
       const cls = t.highway;
-      const width = roadWidth(t, cls);
+      const { width, lanes } = roadWidth(t, cls);
       const surface = chooseSurface(t, cls);
       roads.push([
         Number(w.id), t.name || (t.ref ? `US ${t.ref.replace(/^US /, '')}` : ''), cls, width,
-        Number(t.lanes) || 0, surface, /^motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|track/.test(cls) ? 1 : 0,
+        lanes, surface, /^motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|track/.test(cls) ? 1 : 0,
         t.bridge && t.bridge !== 'no' ? 1 : 0, Math.max(-2, Math.min(3, Number(t.layer) || 0)),
         hashId(w.id), pts,
       ]);
@@ -254,6 +356,8 @@ async function main() {
 
   console.log('Downloading real elevation grid...');
   const elevation = await fetchElevation(15, 19);
+  const overpass = await fetchProps();
+  const props = collectProps(overpass.elements || []);
 
   const data = {
     meta: {
@@ -262,10 +366,14 @@ async function main() {
       bbox: BBOX,
       origin: { lat: 27.9915, lon: -82.382 },
       elevationNote: 'Copernicus DEM via Open-Meteo, metres above sea level. The race engine applies a 3x visual scale.',
-      sources: ['© OpenStreetMap contributors (ODbL)', 'Elevation: Copernicus DEM via Open-Meteo', 'Traffic signals: OpenStreetMap'],
+      sources: [
+        '© OpenStreetMap contributors (ODbL)', 'Elevation: Copernicus DEM via Open-Meteo',
+        'Traffic signals, trees, street lamps and traffic calming: OpenStreetMap via Overpass API',
+      ],
+      widthNote: 'Road width comes from mapped lane counts (3.6 m arterial lanes, 3.0-3.4 m local lanes) plus a curb/shoulder allowance.',
     },
     elevation,
-    roads, buildings, areas: filteredAreas, signals,
+    roads, buildings, areas: filteredAreas, signals, props,
   };
 
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
@@ -278,7 +386,9 @@ async function main() {
   const kinds = {};
   for (const a of filteredAreas) kinds[a[2]] = (kinds[a[2]] || 0) + 1;
   console.log(`Wrote ${path.relative(ROOT, OUT)} (${(size / 1024 / 1024).toFixed(2)} MB)`);
-  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, areas: filteredAreas.length, kinds, signals: signals.length, skippedSmall });
+  const propKinds = { oak: 0, palm: 0, lamp: 0, hump: 0 };
+  for (const p of props) propKinds[['oak', 'palm', 'lamp', 'hump'][p[0]]]++;
+  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, areas: filteredAreas.length, kinds, signals: signals.length, props: propKinds, skippedSmall });
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });
