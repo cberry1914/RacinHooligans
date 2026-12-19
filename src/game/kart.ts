@@ -37,9 +37,15 @@ function tube(points: [number, number, number][], r: number, mat: THREE.Material
   }
 }
 
+/** Model scales to real life: about 1.9 m long, 1.35 m wide, driver head near 1.15 m. */
+export const KART_SCALE = 0.78;
+/** Rolling radius of the scaled tyres, in metres. */
+export const KART_WHEEL_R = 0.31 * KART_SCALE;
+
 export function createKartModel(opts: { color: number; accent: number; number: string; isPlayer?: boolean }): KartModel {
   const group = new THREE.Group();
   const body = new THREE.Group();
+  body.scale.setScalar(KART_SCALE);
   group.add(body);
 
   const paint = new THREE.MeshStandardMaterial({ color: opts.color, roughness: 0.34, metalness: 0.42 });
@@ -206,7 +212,7 @@ export function createKartModel(opts: { color: number; accent: number; number: s
 
   // Contact shadow.
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.2, 3.25),
+    new THREE.PlaneGeometry(2.2 * KART_SCALE, 3.25 * KART_SCALE),
     new THREE.MeshBasicMaterial({ map: blobShadowTexture(), transparent: true, opacity: 0.75, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -10, polygonOffsetUnits: -10 }),
   );
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.035; shadow.renderOrder = 3;

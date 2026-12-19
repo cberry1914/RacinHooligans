@@ -242,7 +242,7 @@ export class RoadGraph {
 
   /** Rough travel time estimate for UI. */
   estimatedLapTime(track: Track): number {
-    return track.length / 17 + track.pins.length * 0.45;
+    return track.length / 20 + track.pins.length * 0.45;
   }
 
   describeTrack(track: Track): string {

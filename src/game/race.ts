@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { MapData, RacerDef, Settings, Track } from '../types';
 import type { RoadGraph } from '../map/graph';
 import { RaceWorld, type SurfaceQuery } from './world';
-import { createKartModel, type KartModel } from './kart';
+import { createKartModel, KART_WHEEL_R, type KartModel } from './kart';
 import { RaceMinimap, colorHex, type MinimapRacer } from './minimap';
 import { RACERS, racerById } from '../data/tracks';
 import { audio } from './audio';
@@ -189,7 +189,7 @@ export class RaceSession {
   private resizeObs: ResizeObserver | null = null;
   private externalOverlayOpen = false;
 
-  private orbit = { yaw: 0, pitch: 0.34, dist: 7.8 };
+  private orbit = { yaw: 0, pitch: 0.32, dist: 7.0 };
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
   private camSnap = true;
@@ -502,7 +502,7 @@ export class RaceSession {
       const r = make(def, true);
       const rng = seededRandom(hashString(this.track.id + def.id) + 11);
       r.aiSkill = 0.94 + rng() * 0.055;
-      r.aiBase = 23.6 + def.stats.speed * 0.86 + def.stats.handling * 0.18;
+      r.aiBase = 16.6 + def.stats.speed * 0.6 + def.stats.handling * 0.12;
       r.aiLane = [0.55, -0.55, 0.3, -0.3][i % 4];
       this.racers.push(r);
     });
@@ -526,8 +526,8 @@ export class RaceSession {
     this.sparks.clear();
     this.pressed.clear();
     this.racers.forEach((r, slot) => {
-      const along = 2.2 + slot * 4.4;
-      const lateral = [0, 0.85, -0.85, 0.85, -0.85][slot] || 0;
+      const along = 2.0 + slot * 3.8;
+      const lateral = [0, 0.8, -0.8, 0.8, -0.8][slot] || 0;
       const leg = this.worldLegs[0];
       const s = sampleLeg(leg, along);
       const nx = -s.tz, nz = s.tx;
@@ -546,7 +546,7 @@ export class RaceSession {
     });
     // The player starts on the back row (slot 4). AI fill slots 0..3, so there is a pack to chase.
     const playerIdx = this.racers.length - 1;
-    this.player.legDist = 2.2 + playerIdx * 4.4;
+    this.player.legDist = 2.0 + playerIdx * 3.8;
     this.targetPin = 1;
     this.world.setTargetPin(1, 0, this.track.laps);
     for (const v of this.world.pinVisuals) v.group.visible = true;
@@ -558,7 +558,7 @@ export class RaceSession {
   }
 
   private resetCamera(snap = false) {
-    this.orbit.yaw = 0; this.orbit.pitch = 0.34; this.orbit.dist = 7.8;
+    this.orbit.yaw = 0; this.orbit.pitch = 0.32; this.orbit.dist = 7.0;
     if (snap) this.camSnap = true;
   }
 
@@ -766,7 +766,7 @@ export class RaceSession {
     let skid = 0;
     if (racing && p.grounded) {
       if (p.drifting) skid = 0.55 + Math.min(0.45, Math.abs(p.steerInput) * 0.3);
-      else if (p.lastSurface && !p.lastSurface.onPavement && Math.abs(p.vF) > 7) skid = 0.14;
+      else if (p.lastSurface && !p.lastSurface.onPavement && Math.abs(p.vF) > 5) skid = 0.14;
     }
     audio.setSkid(skid);
   }
@@ -780,8 +780,9 @@ export class RaceSession {
     return this.pressed.has(this.settings.controls[action]);
   }
 
+  /** Top speed in m/s. 23 to 27 m/s is about 83 to 97 km/h, a real racing-kart top speed. */
   private playerMaxSpeed(r: Racer): number {
-    return 31.5 + r.def.stats.speed * 1.35;
+    return 22 + r.def.stats.speed * 0.95;
   }
 
   private effectiveSurface(r: Racer, sq: SurfaceQuery) {
@@ -795,7 +796,7 @@ export class RaceSession {
   private tryHop() {
     const p = this.player;
     if (this.state !== 'racing' || p.finished || !p.grounded || p.hopCooldown > 0) return;
-    p.vy = 5.7; p.grounded = false; p.hopCooldown = 0.25;
+    p.vy = 3.6; p.grounded = false; p.hopCooldown = 0.25;
     audio.sfx('hop');
     for (let i = 0; i < 5; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 1.2, p.y + 0.15, p.z + (Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 2, 0.8 + Math.random(), (Math.random() - 0.5) * 2, 0.35, [0.7, 0.68, 0.6]);
   }
@@ -843,11 +844,11 @@ export class RaceSession {
     let vL = r.vx * rx + r.vz * rz;
 
     // Drift start condition: holding slide + steering at speed while grounded.
-    if (playing && !r.drifting && driftHeld && r.grounded && Math.abs(vF) > 8 && Math.abs(rawSteer) > 0.2) {
+    if (playing && !r.drifting && driftHeld && r.grounded && Math.abs(vF) > 5.5 && Math.abs(rawSteer) > 0.2) {
       r.drifting = true; r.driftDir = Math.sign(rawSteer); r.driftCharge = 0; r.driftTier = 0;
       audio.sfx('driftTier');
     }
-    if (r.drifting && (!driftHeld || Math.abs(vF) < 6)) {
+    if (r.drifting && (!driftHeld || Math.abs(vF) < 4)) {
       this.releaseDrift(r);
     }
 
@@ -857,33 +858,33 @@ export class RaceSession {
     const boosting = r.boostTimer > 0;
     const baseCap = this.playerMaxSpeed(r);
     const speedCap = baseCap * eff.speedMul + (boosting ? r.boostPower : 0);
-    const accel = (10.6 + stats.acceleration * 1.55) * (boosting ? 1.55 : 1) * Math.min(1, eff.speedMul + 0.15);
+    const accel = (6.8 + stats.acceleration * 1.05) * (boosting ? 1.55 : 1) * Math.min(1, eff.speedMul + 0.15);
 
     // Longitudinal forces.
     if (throttle > 0) {
-      if (vF < -0.4) vF += 22 * dt;
+      if (vF < -0.4) vF += 14 * dt;
       else {
         const t = clamp(vF / speedCap, 0, 1);
         vF += accel * (1 - 0.76 * t * t) * dt;
       }
     } else if (brake > 0) {
-      if (vF > 0.6) vF -= 24 * dt;
+      if (vF > 0.6) vF -= 16 * dt;
       else {
         vF -= accel * 0.55 * dt;
-        if (vF < -9.5) vF = -9.5;
+        if (vF < -6.5) vF = -6.5;
       }
     } else {
-      const coast = 1.9 + Math.abs(vF) * 0.2 + sq.drag * 16;
+      const coast = 1.3 + Math.abs(vF) * 0.18 + sq.drag * 16;
       vF -= Math.sign(vF) * Math.min(Math.abs(vF), coast * dt);
     }
     if (boosting && vF >= -0.4) vF += accel * 0.85 * dt;
     if (vF > speedCap) vF -= (vF - speedCap) * Math.min(1, 2.6 * dt);
-    if (vF < -9.5) vF = -9.5;
+    if (vF < -6.5) vF = -6.5;
 
     // Steering + drift.
     const speedFrac = clamp(Math.abs(vF) / baseCap, 0, 1.15);
     const turnRate = (1.52 + stats.handling * 0.14) * (r.drifting ? 1.28 : 1);
-    const steerAuthority = clamp(Math.abs(vF) / 5.5, 0, 1) * (1 - 0.24 * Math.min(1, speedFrac));
+    const steerAuthority = clamp(Math.abs(vF) / 4, 0, 1) * (1 - 0.24 * Math.min(1, speedFrac));
     let yawRate = 0;
     if (r.drifting && r.grounded) {
       const into = r.steerInput * r.driftDir;
@@ -941,19 +942,19 @@ export class RaceSession {
     }
 
     // Mapped speed humps: a small hop and a speed loss.
-    if (r.grounded && r.bumpCooldown <= 0 && Math.abs(vF) > 5 && this.world.bumpAt(r.x, r.z)) {
+    if (r.grounded && r.bumpCooldown <= 0 && Math.abs(vF) > 4 && this.world.bumpAt(r.x, r.z)) {
       r.bumpCooldown = 0.9;
       vF *= 0.9;
       r.vx *= 0.9; r.vz *= 0.9; r.vF = vF;
-      r.vy = 2.2; r.grounded = false; r.y += 0.03;
+      r.vy = 1.6; r.grounded = false; r.y += 0.03;
       r.shake = Math.max(r.shake, 0.3);
       audio.sfx('bump');
       this.showToast('SPEED HUMP', 0.85, 'warn');
     }
 
     // Building and street-object collisions (trees, lamp posts, parked cars).
-    const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.8, 0.95);
-    const pHit = this.world.resolveProps(r.x, r.z, 0.95);
+    const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.6, 0.8);
+    const pHit = this.world.resolveProps(r.x, r.z, 0.8);
     const hit = bHit.depth >= pHit.depth ? bHit : pHit;
     if (hit.hit) {
       r.x += hit.nx * hit.depth; r.z += hit.nz * hit.depth;
@@ -986,17 +987,17 @@ export class RaceSession {
     if (r.grounded && r.potholeCooldown <= 0 && Math.abs(r.vF) > 3.2) {
       const ph = this.world.potholeAt(r.x, r.z);
       if (ph) {
-        const impact = clamp(Math.abs(r.vF) / 27, 0, 1.5);
+        const impact = clamp(Math.abs(r.vF) / 19, 0, 1.5);
         r.potholeCooldown = 0.55;
-        if (Math.abs(r.vF) > 8) {
+        if (Math.abs(r.vF) > 6) {
           const cut = 0.05 + 0.075 * impact;
           vF = r.vF * (1 - cut);
-          vL += (Math.random() > 0.5 ? 1 : -1) * (1.2 + 3.4 * impact);
+          vL += (Math.random() > 0.5 ? 1 : -1) * (0.9 + 2.6 * impact);
           r.heading += (Math.random() > 0.5 ? 1 : -1) * 0.018 * impact;
           r.vx = Math.sin(r.heading) * vF + Math.cos(r.heading) * vL;
           r.vz = Math.cos(r.heading) * vF - Math.sin(r.heading) * vL;
           r.vF = vF;
-          if (impact > 0.35) { r.vy = 2.0 + 2.3 * impact; r.grounded = false; r.y += 0.04; }
+          if (impact > 0.35) { r.vy = 1.5 + 1.7 * impact; r.grounded = false; r.y += 0.04; }
           r.shake = Math.max(r.shake, 0.34 + impact * 0.55);
           audio.sfx('pothole');
           const lost = Math.round(Math.abs(r.vF) * cut * 3.6);
@@ -1016,7 +1017,7 @@ export class RaceSession {
         if (o === r) continue;
         const dx = r.x - o.x, dz = r.z - o.z;
         const d2 = dx * dx + dz * dz;
-        const minD = 1.9;
+        const minD = 1.45;
         if (d2 > 1e-6 && d2 < minD * minD) {
           const d = Math.sqrt(d2), push = (minD - d) * 0.5;
           const nx = dx / d, nz = dz / d;
@@ -1032,7 +1033,7 @@ export class RaceSession {
     // Visual model.
     const speedNow = Math.hypot(r.vx, r.vz);
     r.topSpeed = Math.max(r.topSpeed, speedNow);
-    r.wheelSpin += (vF / 0.3) * dt;
+    r.wheelSpin += (vF / KART_WHEEL_R) * dt;
     r.model.group.position.set(r.x, r.y, r.z);
     r.model.group.rotation.set(0, r.heading, 0);
     r.model.setSpin(r.wheelSpin);
@@ -1047,7 +1048,7 @@ export class RaceSession {
       const fwdX = Math.sin(r.heading), fwdZ = Math.cos(r.heading);
       for (let i = 0; i < 2; i++) {
         const spd = 3 + Math.random() * 3;
-        this.sparks.spawn(r.x - fwdX * 1.2 + (Math.random() - 0.5) * 0.5, r.y + 0.8, r.z - fwdZ * 1.2 + (Math.random() - 0.5) * 0.5, -fwdX * spd + (Math.random() - 0.5) * 1.2, 0.4 + Math.random() * 1.2, -fwdZ * spd + (Math.random() - 0.5) * 1.2, 0.28, i === 0 ? [0.3, 0.64, 1.0] : [1.0, 0.72, 0.3]);
+        this.sparks.spawn(r.x - fwdX * 0.95 + (Math.random() - 0.5) * 0.4, r.y + 0.6, r.z - fwdZ * 0.95 + (Math.random() - 0.5) * 0.4, -fwdX * spd + (Math.random() - 0.5) * 1.2, 0.4 + Math.random() * 1.2, -fwdZ * spd + (Math.random() - 0.5) * 1.2, 0.28, i === 0 ? [0.3, 0.64, 1.0] : [1.0, 0.72, 0.3]);
       }
     }
     // Drift sparks from the rear wheels.
@@ -1055,13 +1056,13 @@ export class RaceSession {
       const col = DRIFT_COLORS[r.driftTier];
       for (let k = 0; k < 2; k++) {
         const side = k === 0 ? 1 : -1;
-        const ox = r.x + rx * 0.72 * side - fx * 0.72, oz = r.z + rz * 0.72 * side - fz * 0.72;
+        const ox = r.x + rx * 0.56 * side - fx * 0.56, oz = r.z + rz * 0.56 * side - fz * 0.56;
         this.sparks.spawn(ox, r.y + 0.1, oz, -fx * 2 + rx * side * (1 + Math.random() * 2) + (Math.random() - 0.5), 0.7 + Math.random() * 1.6, -fz * 2 + rz * side * (1 + Math.random() * 2) + (Math.random() - 0.5), 0.3 + Math.random() * 0.15, col);
       }
     }
     // A little dust off the pavement.
-    if (!sq.onPavement && r.grounded && speedNow > 8 && Math.random() < 0.55) {
-      this.sparks.spawn(r.x - fx * 0.8, r.y + 0.15, r.z - fz * 0.8, (Math.random() - 0.5) * 2.2, 0.6 + Math.random() * 1.2, (Math.random() - 0.5) * 2.2, 0.45, sq.surface === 'grass' ? [0.32, 0.44, 0.2] : [0.5, 0.4, 0.27]);
+    if (!sq.onPavement && r.grounded && speedNow > 6 && Math.random() < 0.55) {
+      this.sparks.spawn(r.x - fx * 0.6, r.y + 0.15, r.z - fz * 0.6, (Math.random() - 0.5) * 2.2, 0.6 + Math.random() * 1.2, (Math.random() - 0.5) * 2.2, 0.45, sq.surface === 'grass' ? [0.32, 0.44, 0.2] : [0.5, 0.4, 0.27]);
     }
   }
 
@@ -1071,7 +1072,7 @@ export class RaceSession {
     r.drifting = false; r.driftCharge = 0; r.driftTier = 0; r.driftDir = 0;
     if (grounded && charge >= DRIFT_TIERS[0] && tier > 0) {
       const dur = [0, 0.62, 1.0, 1.5][tier];
-      const power = [0, 3.2, 4.2, 5.4][tier];
+      const power = [0, 2.2, 2.9, 3.8][tier];
       r.boostTimer = Math.max(r.boostTimer, dur); r.boostPower = Math.max(r.boostPower, power);
       audio.sfx('boost');
       r.shake = Math.max(r.shake, 0.15 + tier * 0.05);
@@ -1102,7 +1103,7 @@ export class RaceSession {
     if (r.offRouteTime > 1.0 && leg.distance > 80 && legTime > 2.0 && legTime < leg.distance / 17.5) {
       shortcut = true;
       r.shortcuts++;
-      r.boostTimer = Math.max(r.boostTimer, 0.75); r.boostPower = Math.max(r.boostPower, 3.2);
+      r.boostTimer = Math.max(r.boostTimer, 0.75); r.boostPower = Math.max(r.boostPower, 2.2);
       r.shake = Math.max(r.shake, 0.2);
       audio.sfx('boost');
       this.showToast('SHORTCUT LINE · MINI-BOOST', 1.9, 'green');
@@ -1171,8 +1172,8 @@ export class RaceSession {
       if (!r.isAI) continue;
       if (r.finished) { this.coastAI(r, dt); continue; }
       const leg = this.worldLegs[r.legIndex];
-      const speed = Math.max(8, r.speed);
-      const look = 7 + speed * 0.72;
+      const speed = Math.max(6, r.speed);
+      const look = 6 + speed * 0.72;
       const target = sampleLeg(leg, r.legDist + look);
       const lane = r.aiLane;
       const tx = target.x - target.tz * lane, tz = target.z + target.tx * lane;
@@ -1182,7 +1183,7 @@ export class RaceSession {
       r.heading += clamp(diff, -maxTurn, maxTurn);
       let targetSpeed = r.aiBase * r.aiSkill;
       // Anticipate bends ahead.
-      const s1 = sampleLeg(leg, r.legDist + 10), s2 = sampleLeg(leg, r.legDist + 36);
+      const s1 = sampleLeg(leg, r.legDist + 8), s2 = sampleLeg(leg, r.legDist + 28);
       const bend = Math.abs(angleDelta(Math.atan2(s1.tx, s1.tz), Math.atan2(s2.tx, s2.tz)));
       targetSpeed *= 1 - Math.min(0.44, bend * 0.4);
       targetSpeed *= 1 - Math.min(0.28, Math.abs(diff) * 0.36);
@@ -1191,17 +1192,17 @@ export class RaceSession {
       if (!sq.onPavement) targetSpeed *= clamp(0.62 + r.def.stats.offroad * 0.035, 0.62, 0.86);
       // Gentle rubber band keeps the pack close and the race exciting.
       const gapMeters = (p.progress - r.progress) * avgLeg;
-      if (gapMeters > 30) targetSpeed *= 1 + Math.min(0.085, (gapMeters - 30) / 650);
-      else if (gapMeters < -35) targetSpeed *= 1 - Math.min(0.065, (-gapMeters - 35) / 900);
-      targetSpeed = clamp(targetSpeed, 11, 41);
-      const accel = 10 + r.def.stats.acceleration * 1.05;
-      r.speed += clamp(targetSpeed - r.speed, -19 * dt, accel * dt);
+      if (gapMeters > 22) targetSpeed *= 1 + Math.min(0.085, (gapMeters - 22) / 480);
+      else if (gapMeters < -26) targetSpeed *= 1 - Math.min(0.065, (-gapMeters - 26) / 650);
+      targetSpeed = clamp(targetSpeed, 8, 27);
+      const accel = 7 + r.def.stats.acceleration * 0.8;
+      r.speed += clamp(targetSpeed - r.speed, -13 * dt, accel * dt);
       const fx = Math.sin(r.heading), fz = Math.cos(r.heading);
       r.x += fx * r.speed * dt; r.z += fz * r.speed * dt;
       r.vF = r.speed; r.vx = fx * r.speed; r.vz = fz * r.speed;
       r.legDist += r.speed * dt;
       r.y = this.world.heightAt(r.x, r.z);
-      r.wheelSpin += (r.speed / 0.3) * dt;
+      r.wheelSpin += (r.speed / KART_WHEEL_R) * dt;
       r.model.group.position.set(r.x, r.y, r.z); r.model.group.rotation.set(0, r.heading, 0);
       r.model.setSpin(r.wheelSpin); r.model.setSteer(clamp(diff * 0.9, -0.42, 0.42));
       r.model.setLean(-clamp(diff, -0.5, 0.5) * 0.11, 0);
@@ -1231,11 +1232,11 @@ export class RaceSession {
   }
 
   private coastAI(r: Racer, dt: number) {
-    r.speed = Math.max(0, r.speed - 11 * dt);
+    r.speed = Math.max(0, r.speed - 8 * dt);
     const fx = Math.sin(r.heading), fz = Math.cos(r.heading);
     r.x += fx * r.speed * dt; r.z += fz * r.speed * dt;
     r.y = this.world.heightAt(r.x, r.z);
-    r.wheelSpin += (r.speed / 0.3) * dt;
+    r.wheelSpin += (r.speed / KART_WHEEL_R) * dt;
     r.model.group.position.set(r.x, r.y, r.z); r.model.group.rotation.set(0, r.heading, 0);
     r.model.setSpin(r.wheelSpin); r.model.setSteer(0); r.model.setLean(0, 0.02); r.model.setBoost(false);
   }
@@ -1271,14 +1272,14 @@ export class RaceSession {
     const horiz = Math.cos(this.orbit.pitch) * this.orbit.dist;
     let dx = p.x + Math.sin(h) * horiz;
     let dz = p.z + Math.cos(h) * horiz;
-    let dy = p.y + 1.3 + Math.sin(this.orbit.pitch) * this.orbit.dist;
+    let dy = p.y + 1.05 + Math.sin(this.orbit.pitch) * this.orbit.dist;
     const minY = this.world.heightAt(dx, dz) + 1.1;
     if (dy < minY) dy = minY;
     // Slight look-ahead in the direction of travel.
     const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
     const lx = p.x + fx * Math.min(4, Math.abs(p.vF) * 0.08) + p.vx * 0.05;
     const lz = p.z + fz * Math.min(4, Math.abs(p.vF) * 0.08) + p.vz * 0.05;
-    const ly = p.y + 1.15;
+    const ly = p.y + 0.95;
 
     const shake = p.shake;
     const sx = shake > 0 ? (Math.random() - 0.5) * shake * 0.8 : 0;
