@@ -779,14 +779,15 @@ export class RaceSession {
     if (r.drifting && r.grounded) {
       const into = r.steerInput * r.driftDir;
       const mult = 1.08 + 0.34 * clamp(into, -1, 1);
-      yawRate = r.driftDir * turnRate * mult * steerAuthority;
+      // Positive steer input means right. In this world, a right turn lowers heading.
+      yawRate = -r.driftDir * turnRate * mult * steerAuthority;
       r.heading += yawRate * dt;
     } else if (r.grounded) {
-      yawRate = r.steerInput * turnRate * steerAuthority * Math.sign(vF || 1);
+      yawRate = -r.steerInput * turnRate * steerAuthority * Math.sign(vF || 1);
       r.heading += yawRate * dt;
     } else {
       // A little air steering for control while hopping.
-      yawRate = r.steerInput * turnRate * 0.42 * dt;
+      yawRate = -r.steerInput * turnRate * 0.42 * dt;
       r.heading += yawRate;
     }
 
@@ -913,10 +914,10 @@ export class RaceSession {
     r.model.group.position.set(r.x, r.y, r.z);
     r.model.group.rotation.set(0, r.heading, 0);
     r.model.setSpin(r.wheelSpin);
-    const steerVis = r.steerInput * 0.42 + (r.drifting ? -r.driftDir * 0.16 : 0);
+    const steerVis = -r.steerInput * 0.42 + (r.drifting ? -r.driftDir * 0.16 : 0);
     r.steerVisual += (steerVis - r.steerVisual) * Math.min(1, dt * 12);
     r.model.setSteer(r.steerVisual);
-    const leanRoll = r.drifting ? r.driftDir * 0.085 : -r.steerInput * 0.035 * Math.min(1, speedFrac * 1.4);
+    const leanRoll = r.drifting ? -r.driftDir * 0.085 : -r.steerInput * 0.035 * Math.min(1, speedFrac * 1.4);
     const leanPitch = r.grounded ? (brake > 0 && vF > 1 ? 0.035 : throttle > 0 ? -0.018 * (1 - speedFrac) : 0) : (r.vy > 0 ? -0.05 : 0.04);
     r.model.setLean(leanRoll + (r.drifting ? Math.sin(this.envTime * 9) * 0.012 : 0), leanPitch);
     r.model.setBoost(boosting, boosting ? r.boostPower / 5 : 0);
