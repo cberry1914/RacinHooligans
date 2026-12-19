@@ -129,7 +129,9 @@ export class RaceMinimap {
     const radius = clamp(dist * 0.66 + 115, 170, 1900);
     const cx = player.x * 0.56 + pin.x * 0.44, cz = player.z * 0.56 + pin.z * 0.44;
     const viewLeft = cx - radius, viewTop = cz + radius;
-    const px = (x: number) => (x - cx) / (2 * radius) * S + S / 2;
+    // The 3D world is mirrored against the real map (facing north, east is on the left).
+    // Mirror the minimap in X so left and right on the map match what the driver sees.
+    const px = (x: number) => (cx - x) / (2 * radius) * S + S / 2;
     const py = (z: number) => -(z - cz) / (2 * radius) * S + S / 2;
     const ppu = S / (2 * radius); // canvas pixels per metre
 
@@ -146,7 +148,12 @@ export class RaceMinimap {
     if (sx1 > sx0 && sy1 > sy0) {
       const wx0 = this.baseMinX + sx0 / sc, wz0 = viewTop - sy0 / sc;
       const dx0 = (wx0 - viewLeft) * ppu, dy0 = (viewTop - wz0) * ppu;
-      ctx.drawImage(this.base, sx0, sy0, sx1 - sx0, sy1 - sy0, dx0, dy0, (sx1 - sx0) / sc * ppu, (sy1 - sy0) / sc * ppu);
+      const dw = (sx1 - sx0) / sc * ppu, dh = (sy1 - sy0) / sc * ppu;
+      // Draw the crop mirrored left-to-right to match the 3D view.
+      ctx.save();
+      ctx.translate(S, 0); ctx.scale(-1, 1);
+      ctx.drawImage(this.base, sx0, sy0, sx1 - sx0, sy1 - sy0, dx0, dy0, dw, dh);
+      ctx.restore();
     }
     // All standard legs faint, then the leg to the next pin in bright green.
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
@@ -213,7 +220,7 @@ export class RaceMinimap {
       ctx.save();
       ctx.translate(x, y);
       ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fillStyle = 'rgba(7,13,10,0.62)'; ctx.fill();
-      ctx.rotate(player.heading);
+      ctx.rotate(-player.heading);
       ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 5;
       ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(8, 8); ctx.lineTo(0, 4.2); ctx.lineTo(-8, 8); ctx.closePath();
       ctx.fillStyle = '#ffffff'; ctx.fill();

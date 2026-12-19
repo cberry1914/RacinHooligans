@@ -688,6 +688,7 @@ export class TrackEditorScreen {
   private name = '';
   private msgTimer = 0;
   private destroyed = false;
+  private svToken = 0;
 
   constructor(container: HTMLElement, data: MapData, graph: RoadGraph, editing: Track | null, cbs: EditorCallbacks) {
     this.container = container; this.data = data; this.graph = graph; this.editing = editing; this.cbs = cbs;
@@ -734,6 +735,11 @@ export class TrackEditorScreen {
             <div><span>PINS</span><b id="ed-pin-count">0 / 20</b></div>
             <div><span>LAP LENGTH</span><b id="ed-length">—</b></div>
             <div><span>EST. LAP</span><b id="ed-est">—</b></div>
+          </div>
+          <div class="editor-osm" id="ed-osm"></div>
+          <div class="editor-sv">
+            <span class="field-label">STREET VIEW AT LAST PIN</span>
+            <div class="editor-sv-pano" id="ed-sv"><div class="sv-loading small">Drop a pin to load Street View for that spot.</div></div>
           </div>
           <div class="laps-row">
             <span class="field-label">RACE LAPS</span>
@@ -794,6 +800,7 @@ export class TrackEditorScreen {
       this.backend.update(this.pins, this.legs);
       this.backend.fit();
       this.refresh();
+      this.updateStreetView();
       this.setMsg('Route cleared. Click a road to start again.', 'info');
     });
     this.q('#ed-cancel').addEventListener('click', () => { audio.sfx('click'); this.cbs.onCancel(); });
@@ -808,6 +815,7 @@ export class TrackEditorScreen {
       });
     });
     this.refresh();
+    this.updateStreetView();
   }
 
   destroy(): void {
@@ -815,6 +823,64 @@ export class TrackEditorScreen {
     if (this.msgTimer) window.clearTimeout(this.msgTimer);
     this.backend?.destroy();
     this.container.innerHTML = '';
+  }
+
+  /** Scan the OpenStreetMap check text for the current pins and route. */
+  private refreshOsmCheck() {
+    const el = this.root?.querySelector('#ed-osm') as HTMLElement | null;
+    if (!el) return;
+    const n = this.pins.length;
+    if (!n) {
+      el.className = 'editor-osm';
+      el.innerHTML = '<b>OSM CHECK</b> Pins snap to OpenStreetMap roads. Every leg follows the real OSM street lines.';
+      return;
+    }
+    const named = this.pins.filter((p) => p.road).length;
+    const route = this.length > 0 ? `${formatDistance(this.length)} route on OSM streets` : 'drop pins to build the route';
+    el.className = 'editor-osm' + (named === n && n >= 3 ? ' ok' : ' warn');
+    el.innerHTML = `<b>OSM CHECK</b> ${named} / ${n} pins on mapped OSM roads · ${route}${n < 3 ? ' · needs 3 pins to close the lap' : ''}`;
+  }
+
+  /** Google Street View at the last pin: confirms the real street look before saving. */
+  private updateStreetView() {
+    const el = this.root?.querySelector('#ed-sv') as HTMLElement | null;
+    if (!el) return;
+    const token = ++this.svToken;
+    const pin = this.pins[this.pins.length - 1];
+    if (!this.cbs.googleReady) {
+      el.innerHTML = '<div class="sv-loading small"><b>Street View needs a key.</b><span>Add <code>VITE_GOOGLE_MAPS_API_KEY</code> to .env to scan Street View images at each pin.</span></div>';
+      return;
+    }
+    if (!pin) {
+      el.innerHTML = '<div class="sv-loading small">Drop a pin to load Street View for that spot.</div>';
+      return;
+    }
+    el.innerHTML = '<div class="sv-loading small">Finding the nearest Street View panorama…</div>';
+    void this.loadStreetView(pin, el, token);
+  }
+
+  private async loadStreetView(pin: Pin, el: HTMLElement, token: number) {
+    const w = window as unknown as { google?: { maps: { importLibrary: (n: string) => Promise<any> } } };
+    if (!w.google?.maps) return;
+    try {
+      const lib = await w.google.maps.importLibrary('streetView');
+      if (token !== this.svToken || this.destroyed) return;
+      const service = new lib.StreetViewService();
+      service.getPanorama({ location: { lat: pin.lat, lng: pin.lng }, radius: 90, source: lib.StreetViewSource?.OUTDOOR ?? undefined }, (result: any, status: string) => {
+        if (token !== this.svToken || this.destroyed) return;
+        if (status !== 'OK' || !result || !result.location) {
+          el.innerHTML = '<div class="sv-loading small"><b>No Street View here.</b><span>This pin is on a road without Street View coverage.</span></div>';
+          return;
+        }
+        el.innerHTML = '';
+        new lib.StreetViewPanorama(el, {
+          position: result.location.latLng, pov: { heading: 20, pitch: 0 }, zoom: 1, visible: true,
+          addressControl: false, fullscreenControl: false, motionTracking: false, linksControl: true, panControl: true, enableCloseButton: false,
+        });
+      });
+    } catch {
+      if (token === this.svToken && !this.destroyed) el.innerHTML = '<div class="sv-loading small">Street View could not be loaded.</div>';
+    }
   }
 
   private q<T extends HTMLElement = HTMLElement>(sel: string): T {
@@ -848,6 +914,7 @@ export class TrackEditorScreen {
     audio.sfx('select');
     this.backend.update(this.pins, this.legs);
     this.refresh();
+    this.updateStreetView();
     const label = this.pins.length === 1 ? 'Start pin placed' : `Pin ${this.pins.length} placed on ${p.road || 'the road'}`;
     if (this.pins.length === 1) this.setMsg(`${label}. Add at least two more pins to make a lap.`, 'info');
     else if (this.pins.length === 2) this.setMsg(`${label}. Add one more pin (3 minimum).`, 'info');
@@ -865,6 +932,7 @@ export class TrackEditorScreen {
     audio.sfx('click');
     this.backend.update(this.pins, this.legs);
     this.refresh();
+    this.updateStreetView();
     this.setMsg(index === 0 && this.pins.length > 0 ? 'Start pin removed. The next pin is now the start.' : 'Pin removed.', 'info');
   }
 
@@ -922,6 +990,7 @@ export class TrackEditorScreen {
         </div>`).join('');
       list.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((btn) => btn.addEventListener('click', () => this.removePin(Number(btn.dataset.remove))));
     }
+    this.refreshOsmCheck();
     const save = this.q<HTMLButtonElement>('#ed-save');
     save.disabled = !(this.validName() && n >= 3 && n <= 20);
     this.q<HTMLButtonElement>('#ed-undo').disabled = n === 0;

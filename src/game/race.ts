@@ -276,9 +276,23 @@ export class RaceSession {
             <div class="hud-card time-card"><span class="hud-label">TIME</span><div class="hud-time" id="r-time">0:00.000</div><div class="hud-sub" id="r-bestlap">BEST LAP --:--.---</div></div>
           </div>
           <div class="hud-tc">
-            <div class="minimap-wrap">
-              <canvas id="r-minimap" class="minimap-canvas" width="248" height="248"></canvas>
-              <div class="minimap-label"><span class="green-dot"></span><span id="r-next-label">NEXT PIN 2</span><span class="minimap-sep">·</span><span id="r-dist-label">0 m</span></div>
+            <div class="guide">
+              <div class="guide-arrow-bob">
+                <div class="guide-arrow" id="r-guide-arrow">
+                  <svg viewBox="0 0 120 140" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="guideSide" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c98a16"/><stop offset="1" stop-color="#6b4307"/></linearGradient>
+                      <linearGradient id="guideFace" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff6b0"/><stop offset="0.45" stop-color="#ffd43b"/><stop offset="1" stop-color="#f0a60a"/></linearGradient>
+                      <linearGradient id="guideEdge" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffe57a"/><stop offset="1" stop-color="#f59e00"/></linearGradient>
+                    </defs>
+                    <path d="M60 14 L102 82 L76 82 L76 120 L44 120 L44 82 L18 82 Z" fill="url(#guideSide)" transform="translate(8 12)"/>
+                    <path d="M60 14 L102 82 L76 82 L76 120 L44 120 L44 82 L18 82 Z" fill="url(#guideFace)" stroke="#fff7c4" stroke-width="3.5" stroke-linejoin="round"/>
+                    <path d="M60 14 L60 120 L44 120 L44 82 L18 82 Z" fill="url(#guideEdge)" opacity="0.55"/>
+                    <path d="M60 26 L60 112" stroke="#fff9d2" stroke-width="4.5" stroke-linecap="round" opacity="0.6"/>
+                  </svg>
+                </div>
+              </div>
+              <div class="guide-chip"><span class="green-dot"></span><span id="r-next-label">NEXT PIN 2</span><span class="minimap-sep">·</span><span id="r-dist-label">0 m</span></div>
             </div>
           </div>
           <div class="hud-tr">
@@ -303,7 +317,13 @@ export class RaceSession {
             <div class="toast" id="r-toast"></div>
             <div class="control-strip" id="r-controls"></div>
           </div>
-          <div class="hud-br"><div class="view-hint">Drag to look around · Scroll to zoom · <b id="r-camkey">C</b> resets camera</div></div>
+          <div class="hud-br">
+            <div class="minimap-wrap">
+              <canvas id="r-minimap" class="minimap-canvas" width="248" height="248"></canvas>
+              <div class="minimap-label"><span class="green-dot"></span><span id="r-next-label-b">NEXT PIN 2</span></div>
+            </div>
+            <div class="view-hint">Drag to look around · Scroll to zoom · <b id="r-camkey">C</b> resets camera</div>
+          </div>
           <div class="countdown hidden" id="r-countdown">3</div>
           <div class="boost-banner" id="r-boostbanner">BOOST</div>
         </div>
@@ -323,7 +343,7 @@ export class RaceSession {
       </div>`;
     this.root = this.container.querySelector('.race-root') as HTMLElement;
     for (const id of [
-      'r-loading', 'r-loading-text', 'r-hud', 'r-pos', 'r-lap', 'r-time', 'r-bestlap', 'r-minimap', 'r-next-label', 'r-dist-label',
+      'r-loading', 'r-loading-text', 'r-hud', 'r-pos', 'r-lap', 'r-time', 'r-bestlap', 'r-minimap', 'r-next-label', 'r-dist-label', 'r-guide-arrow',
       'r-track-name', 'r-btn-pause', 'r-btn-sv', 'r-speed', 'r-surface-dot', 'r-surface', 'r-road-name', 'r-effect',
       'r-drift-label', 'r-drift-state', 'r-drift-fill', 'r-toast', 'r-controls', 'r-camkey', 'r-countdown', 'r-boostbanner',
       'r-pause', 'r-resume', 'r-restart', 'r-quit', 'r-pause-controls', 'r-results',
@@ -1210,6 +1230,18 @@ export class RaceSession {
     e['r-next-label'].textContent = this.targetPin === 0 ? 'NEXT · FINISH' : `NEXT · PIN ${this.targetPin + 1}`;
     const pin = this.pinWorld[this.targetPin];
     e['r-dist-label'].textContent = `${Math.round(Math.hypot(r.x - pin.x, r.z - pin.z))} m`;
+    const nextPinLabel = e['r-next-label'].textContent || '';
+    const pinLabelB = e['r-next-label-b'];
+    if (pinLabelB) pinLabelB.textContent = nextPinLabel;
+    // Yellow 3D guide arrow: points at the next pin as seen from the chase camera.
+    const guide = e['r-guide-arrow'];
+    if (guide) {
+      const camYaw = r.heading + this.orbit.yaw;
+      const dx = pin.x - r.x, dz = pin.z - r.z;
+      const right = dx * -Math.cos(camYaw) + dz * Math.sin(camYaw);
+      const ahead = dx * Math.sin(camYaw) + dz * Math.cos(camYaw);
+      guide.style.transform = `rotate(${(Math.atan2(right, ahead) * 180 / Math.PI).toFixed(1)}deg)`;
+    }
 
     const kmh = Math.round(Math.abs(r.vF) * 3.6);
     e['r-speed'].textContent = String(kmh);

@@ -102,12 +102,20 @@ const ROAD_WIDTH_SPEC = {
   motorway: { lane: 3.6, edge: 1.4, lanes: 2 }, trunk: { lane: 3.6, edge: 1.4, lanes: 2 },
   primary: { lane: 3.6, edge: 1.0, lanes: 2 }, secondary: { lane: 3.6, edge: 1.0, lanes: 2 },
   tertiary: { lane: 3.4, edge: 0.8, lanes: 2 }, unclassified: { lane: 3.4, edge: 0.8, lanes: 2 },
-  residential: { lane: 3.2, edge: 0.6, lanes: 2 }, living_street: { lane: 3.0, edge: 0.4, lanes: 2 },
-  road: { lane: 3.3, edge: 0.8, lanes: 2 }, service: { lane: 3.0, edge: 0.4, lanes: 1 },
-  track: { lane: 3.0, edge: 0.2, lanes: 1 },
-  motorway_link: { lane: 3.6, edge: 0.8, lanes: 1 }, trunk_link: { lane: 3.6, edge: 0.8, lanes: 1 },
-  primary_link: { lane: 3.5, edge: 0.8, lanes: 1 }, secondary_link: { lane: 3.4, edge: 0.8, lanes: 1 },
-  tertiary_link: { lane: 3.3, edge: 0.6, lanes: 1 },
+  residential: { lane: 3.2, edge: 0.6, lanes: 2 }, living_street: { lane: 3.2, edge: 0.6, lanes: 2 },
+  road: { lane: 3.3, edge: 0.8, lanes: 2 }, service: { lane: 3.2, edge: 0.8, lanes: 2 },
+  track: { lane: 3.2, edge: 0.6, lanes: 1 },
+  motorway_link: { lane: 3.6, edge: 1.0, lanes: 1 }, trunk_link: { lane: 3.6, edge: 1.0, lanes: 1 },
+  primary_link: { lane: 3.5, edge: 1.0, lanes: 1 }, secondary_link: { lane: 3.4, edge: 1.0, lanes: 1 },
+  tertiary_link: { lane: 3.4, edge: 0.8, lanes: 1 },
+};
+
+// Narrowest width a driver sees for each class, even when OSM maps only one lane.
+// Keeps parking aisles and side streets wide enough for a kart to pass.
+const ROAD_MIN_WIDTH = {
+  motorway: 12, trunk: 12, primary: 8.2, secondary: 7.6, tertiary: 7.6, unclassified: 7.6,
+  residential: 7.0, living_street: 6.6, road: 7.0, service: 6.6, track: 5.2,
+  motorway_link: 6.6, trunk_link: 6.6, primary_link: 6.6, secondary_link: 6.2, tertiary_link: 6.0,
 };
 
 function roadWidth(t, cls) {
@@ -120,7 +128,7 @@ function roadWidth(t, cls) {
   let w = lanes * spec.lane + spec.edge;
   // A parking lane on a residential street adds real width.
   if (t.parking && /lane|parallel/.test(String(t.parking)) && spec.edge < 0.9) w += 1.2;
-  w = Math.max(3.6, Math.min(20, w));
+  w = Math.max(ROAD_MIN_WIDTH[cls] || 6.4, Math.min(20, w));
   return { width: round(w, 1), lanes };
 }
 
@@ -137,7 +145,10 @@ function laneCount(t, spec) {
   const lanesTag = String(t.lanes || '').split(';')[0];
   let lanes = Number(lanesTag);
   if (!Number.isFinite(lanes) || lanes < 1) lanes = spec.lanes;
-  return Math.max(1, Math.min(8, Math.round(lanes)));
+  lanes = Math.max(1, Math.min(8, Math.round(lanes)));
+  // A two-way street with one mapped lane still carries two lanes of traffic.
+  if (lanes === 1 && String(t.oneway || '') !== 'yes' && spec.lanes >= 2) lanes = 2;
+  return lanes;
 }
 
 // Real street objects: trees, street lamps and traffic calming (speed humps).
