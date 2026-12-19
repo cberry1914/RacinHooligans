@@ -589,12 +589,10 @@ kbd {
 
 .hud-tc { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; justify-content: center; }
 .guide { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.guide-arrow-bob { animation: guide-bob 1.5s ease-in-out infinite; }
-.guide-arrow { width: 92px; height: 92px; transform-origin: 50% 50%; will-change: transform; filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.45)); }
-.guide-arrow svg { width: 100%; height: 100%; display: block; overflow: visible; }
+/* Space reserved in the HUD for the 3D arrow that the WebGL overlay draws at top centre. */
+.guide-arrow-space { width: 96px; height: 96px; }
 .guide-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px 5px 10px; border-radius: 999px; background: rgba(8, 19, 14, 0.82); border: 1px solid rgba(242, 196, 90, 0.42); font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; color: #e3ece2; white-space: nowrap; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .guide-chip #r-dist-label { color: var(--gold); }
-@keyframes guide-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 .minimap-wrap { width: 262px; padding: 8px 8px 6px; background: rgba(8, 19, 14, 0.8); border: 1px solid var(--line); border-radius: 26px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.34); display: flex; flex-direction: column; align-items: center; }
 .minimap-canvas { width: 244px; height: 244px; display: block; border-radius: 50%; background: #101b16; }
 .minimap-label { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; padding: 7px 4px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; color: #e3ece2; text-align: center; }
@@ -809,7 +807,7 @@ kbd {
   .editor-note { bottom: 48px; }
   .editor-legend { bottom: 12px; }
   .hud-tc { top: 8px; }
-  .guide-arrow { width: 70px; height: 70px; }
+  .guide-arrow-space { width: 70px; height: 70px; }
   .hud-br { right: 10px; bottom: 10px; }
   .minimap-wrap { width: 188px; padding: 6px 6px 4px; border-radius: 22px; }
   .minimap-canvas { width: 174px; height: 174px; }
@@ -869,7 +867,7 @@ kbd {
   .results-laps { padding-left: 4px; padding-right: 4px; }
   .sv-foot { flex-direction: column; gap: 2px; }
   .hud-tc { top: 6px; }
-  .guide-arrow { width: 58px; height: 58px; }
+  .guide-arrow-space { width: 58px; height: 58px; }
   .minimap-wrap { width: 154px; }
   .minimap-canvas { width: 140px; height: 140px; }
   .minimap-label { font-size: 9px; padding-top: 5px; }
@@ -878,7 +876,7 @@ kbd {
   .race-title-chip { display: none; }
   .minimap-wrap { width: 212px; border-radius: 22px; }
   .minimap-canvas { width: 196px; height: 196px; }
-  .guide-arrow { width: 76px; height: 76px; }
+  .guide-arrow-space { width: 76px; height: 76px; }
   .hud-tc { top: 8px; }
   .hud-tl { top: 12px; }
   .toast { font-size: 21px; }

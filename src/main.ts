@@ -135,7 +135,8 @@ function buildShell() {
   topbar = app.querySelector('#topbar') as HTMLElement;
   view = app.querySelector('#view') as HTMLElement;
   navigationEl = app.querySelector('#main-nav') as HTMLElement;
-  topbar.addEventListener('click', (e) => {
+  // Delegate on the whole app so [data-go] buttons on any page work, not only in the top bar.
+  app.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>('[data-go]');
     if (!target) return;
     audio.unlock();

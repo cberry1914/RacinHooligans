@@ -131,6 +131,8 @@ class SparkSystem {
   }
 }
 
+const GUIDE_AXIS_X = new THREE.Vector3(1, 0, 0);
+const GUIDE_AXIS_Z = new THREE.Vector3(0, 0, 1);
 const DRIFT_TIERS = [0.85, 1.8, 2.8];
 const DRIFT_COLORS: [number, number, number][] = [[0.75, 0.82, 0.9], [0.3, 0.72, 1.0], [1.0, 0.55, 0.14], [0.86, 0.4, 1.0]];
 const SURFACE_DOT: Record<string, string> = {
@@ -157,6 +159,16 @@ export class RaceSession {
   private player!: Racer;
   private minimap!: RaceMinimap;
   private sparks!: SparkSystem;
+
+  // 3D guide arrow overlay (separate scene, rendered on top of the race view).
+  private guideScene!: THREE.Scene;
+  private guideCam!: THREE.PerspectiveCamera;
+  private guideArrow!: THREE.Object3D;
+  private guideDir = new THREE.Vector3();
+  private guideQ1 = new THREE.Quaternion();
+  private guideQ2 = new THREE.Quaternion();
+  private viewW = 1280;
+  private viewH = 720;
 
   private state: RaceState = 'loading';
   private paused = false;
@@ -251,6 +263,14 @@ export class RaceSession {
           m.dispose();
         }
       });
+      if (this.guideScene) {
+        this.guideScene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+          const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+          for (const m of mats) m.dispose();
+        });
+      }
       this.renderer.dispose();
       this.renderer.forceContextLoss();
     }
@@ -277,21 +297,7 @@ export class RaceSession {
           </div>
           <div class="hud-tc">
             <div class="guide">
-              <div class="guide-arrow-bob">
-                <div class="guide-arrow" id="r-guide-arrow">
-                  <svg viewBox="0 0 120 140" aria-hidden="true">
-                    <defs>
-                      <linearGradient id="guideSide" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c98a16"/><stop offset="1" stop-color="#6b4307"/></linearGradient>
-                      <linearGradient id="guideFace" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff6b0"/><stop offset="0.45" stop-color="#ffd43b"/><stop offset="1" stop-color="#f0a60a"/></linearGradient>
-                      <linearGradient id="guideEdge" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffe57a"/><stop offset="1" stop-color="#f59e00"/></linearGradient>
-                    </defs>
-                    <path d="M60 14 L102 82 L76 82 L76 120 L44 120 L44 82 L18 82 Z" fill="url(#guideSide)" transform="translate(8 12)"/>
-                    <path d="M60 14 L102 82 L76 82 L76 120 L44 120 L44 82 L18 82 Z" fill="url(#guideFace)" stroke="#fff7c4" stroke-width="3.5" stroke-linejoin="round"/>
-                    <path d="M60 14 L60 120 L44 120 L44 82 L18 82 Z" fill="url(#guideEdge)" opacity="0.55"/>
-                    <path d="M60 26 L60 112" stroke="#fff9d2" stroke-width="4.5" stroke-linecap="round" opacity="0.6"/>
-                  </svg>
-                </div>
-              </div>
+              <div class="guide-arrow-space" aria-hidden="true"></div>
               <div class="guide-chip"><span class="green-dot"></span><span id="r-next-label">NEXT PIN 2</span><span class="minimap-sep">·</span><span id="r-dist-label">0 m</span></div>
             </div>
           </div>
@@ -343,7 +349,7 @@ export class RaceSession {
       </div>`;
     this.root = this.container.querySelector('.race-root') as HTMLElement;
     for (const id of [
-      'r-loading', 'r-loading-text', 'r-hud', 'r-pos', 'r-lap', 'r-time', 'r-bestlap', 'r-minimap', 'r-next-label', 'r-dist-label', 'r-guide-arrow',
+      'r-loading', 'r-loading-text', 'r-hud', 'r-pos', 'r-lap', 'r-time', 'r-bestlap', 'r-minimap', 'r-next-label', 'r-dist-label',
       'r-track-name', 'r-btn-pause', 'r-btn-sv', 'r-speed', 'r-surface-dot', 'r-surface', 'r-road-name', 'r-effect',
       'r-drift-label', 'r-drift-state', 'r-drift-fill', 'r-toast', 'r-controls', 'r-camkey', 'r-countdown', 'r-boostbanner',
       'r-pause', 'r-resume', 'r-restart', 'r-quit', 'r-pause-controls', 'r-results',
@@ -374,6 +380,7 @@ export class RaceSession {
     const old = this.root.querySelector('canvas.race-canvas');
     if (old) old.replaceWith(canvas);
     this.camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.15, 9000);
+    this.setupGuideArrow();
     this.resize();
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(this.root);
@@ -384,8 +391,89 @@ export class RaceSession {
     if (!this.renderer) return;
     const w = Math.max(320, this.root.clientWidth || window.innerWidth);
     const h = Math.max(240, this.root.clientHeight || window.innerHeight);
+    this.viewW = w; this.viewH = h;
     this.renderer.setSize(w, h, false);
     if (this.camera) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
+    if (this.guideCam) { this.guideCam.aspect = w / h; this.guideCam.updateProjectionMatrix(); }
+  }
+
+  // ---------------------------------------------------------------- 3D guide arrow
+  private setupGuideArrow() {
+    this.guideScene = new THREE.Scene();
+    this.guideCam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 20);
+    this.guideCam.position.set(0, 0, 5);
+    this.guideCam.lookAt(0, 0, 0);
+
+    // Extruded arrow that points along +Y, with real thickness so it reads on all three axes.
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0.5);
+    shape.lineTo(0.4, 0.06);
+    shape.lineTo(0.17, 0.06);
+    shape.lineTo(0.17, -0.5);
+    shape.lineTo(-0.17, -0.5);
+    shape.lineTo(-0.17, 0.06);
+    shape.lineTo(-0.4, 0.06);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.16, bevelEnabled: true, bevelThickness: 0.045, bevelSize: 0.04, bevelSegments: 3, curveSegments: 2 });
+    geo.translate(0, 0, -0.08);
+    const faceMat = new THREE.MeshStandardMaterial({ color: 0xffc81e, emissive: 0x8a5a00, emissiveIntensity: 0.55, metalness: 0.25, roughness: 0.32 });
+    const sideMat = new THREE.MeshStandardMaterial({ color: 0xb97400, emissive: 0x4a2a00, emissiveIntensity: 0.5, metalness: 0.3, roughness: 0.45 });
+    const mesh = new THREE.Mesh(geo, [faceMat, sideMat]);
+    mesh.frustumCulled = false;
+    this.guideArrow = mesh;
+    this.guideScene.add(mesh);
+
+    const key = new THREE.DirectionalLight(0xffffff, 2.4);
+    key.position.set(2.5, 3, 4);
+    this.guideScene.add(key);
+    const rim = new THREE.DirectionalLight(0xffd27a, 1.1);
+    rim.position.set(-3, -2, 2);
+    this.guideScene.add(rim);
+    this.guideScene.add(new THREE.AmbientLight(0xfff1c4, 0.85));
+  }
+
+  private renderFrame() {
+    this.renderer.autoClear = true;
+    this.renderer.render(this.scene, this.camera);
+    if (this.guideScene && this.guideArrow && this.guideArrow.visible) {
+      this.renderer.autoClear = false;
+      this.renderer.clearDepth();
+      this.renderer.render(this.guideScene, this.guideCam);
+      this.renderer.autoClear = true;
+    }
+  }
+
+  /** Aim the floating arrow at the next pin in camera space: roll (left/right), tilt (ahead/behind) and elevation. */
+  private updateGuideArrow(pin: Vec2, time: number) {
+    const arrow = this.guideArrow;
+    if (!arrow) return;
+    const r = this.player;
+    const pinY = this.world.heightAt(pin.x, pin.z) + 1.2;
+    this.guideDir.set(pin.x - r.x, pinY - (r.y + 1.0), pin.z - r.z);
+    // Camera-local axes: x = right, y = up, z = toward the viewer.
+    this.guideQ1.copy(this.camera.quaternion).invert();
+    this.guideDir.applyQuaternion(this.guideQ1);
+    if (this.guideDir.lengthSq() < 1e-6) return;
+    this.guideDir.normalize();
+    const horiz = Math.hypot(this.guideDir.x, this.guideDir.y);
+    const roll = -Math.atan2(this.guideDir.x, this.guideDir.y);
+    const tilt = -clamp(Math.atan2(-this.guideDir.z, horiz), -1.2, 1.2);
+    this.guideQ1.setFromAxisAngle(GUIDE_AXIS_X, tilt);
+    this.guideQ2.setFromAxisAngle(GUIDE_AXIS_Z, roll);
+    arrow.quaternion.copy(this.guideQ2).multiply(this.guideQ1);
+
+    // Keep the arrow at a fixed spot and fixed pixel size at top centre.
+    const w = this.viewW, h = this.viewH;
+    let px = 92, centre = 58;
+    if (w <= 880) { px = 68; centre = 44; }
+    if (w <= 640) { px = 56; centre = 35; }
+    if (h < 700 && w > 880) { px = 74; centre = 46; }
+    const halfH = Math.tan(THREE.MathUtils.degToRad(this.guideCam.fov / 2)) * 5;
+    const unitsPerPx = (2 * halfH) / Math.max(1, h);
+    const bob = Math.sin(time * 4.4) * 3.2;
+    arrow.scale.setScalar(px * unitsPerPx);
+    arrow.position.set(0, halfH - (centre + bob) * unitsPerPx, 0);
+    arrow.visible = true;
   }
 
   private hexOf(n: number): string { return '#' + n.toString(16).padStart(6, '0'); }
@@ -602,7 +690,7 @@ export class RaceSession {
     const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     if (this.paused) {
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame();
       return;
     }
     this.envTime += dt;
@@ -638,7 +726,7 @@ export class RaceSession {
     this.world.followCamera(this.camera.position);
     this.world.updateSun(this.player);
     this.updateHud();
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
   };
 
   private updateCountdown(dt: number) {
@@ -1233,15 +1321,8 @@ export class RaceSession {
     const nextPinLabel = e['r-next-label'].textContent || '';
     const pinLabelB = e['r-next-label-b'];
     if (pinLabelB) pinLabelB.textContent = nextPinLabel;
-    // Yellow 3D guide arrow: points at the next pin as seen from the chase camera.
-    const guide = e['r-guide-arrow'];
-    if (guide) {
-      const camYaw = r.heading + this.orbit.yaw;
-      const dx = pin.x - r.x, dz = pin.z - r.z;
-      const right = dx * -Math.cos(camYaw) + dz * Math.sin(camYaw);
-      const ahead = dx * Math.sin(camYaw) + dz * Math.cos(camYaw);
-      guide.style.transform = `rotate(${(Math.atan2(right, ahead) * 180 / Math.PI).toFixed(1)}deg)`;
-    }
+    // Yellow 3D guide arrow: points at the next pin in 3D from the chase camera.
+    this.updateGuideArrow(pin, this.envTime);
 
     const kmh = Math.round(Math.abs(r.vF) * 3.6);
     e['r-speed'].textContent = String(kmh);
