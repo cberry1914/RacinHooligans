@@ -30,6 +30,20 @@ To turn on the Google Maps basemap and Street View:
 
 HTTP referrer restrictions on the key should allow your dev or preview origin. If the key fails to load, the app falls back to the bundled map and shows the reason under **Settings → About 33610**.
 
+## Optional: Google Places for building names and uses
+
+The built-in circuits can take building names and uses from Google Places data. The browser never calls the Places API: it reads the cache file `public/data/google-places-33610.json`. The bundled cache starts empty, so the demo works on OpenStreetMap data only.
+
+To fill or refresh the cache:
+
+1. In Google Cloud, enable **Places API (New)** for a key. You can reuse the key from `VITE_GOOGLE_MAPS_API_KEY` or set a separate `GOOGLE_MAPS_API_KEY` in `.env` or `.env.local` (see `.env.example`).
+2. Run `npm run places`. The script searches along the three built-in circuits, about every 380 m, with up to 20 places per call. `npm run places -- --dry-run` shows the exact call count and cost estimate without calling Google.
+3. The script writes `public/data/google-places-33610.json`. Restart the dev server or rebuild.
+
+Cost: Nearby Search (New) with these fields is the Places API "Nearby Search Pro" SKU, about $32 per 1,000 calls, with 5,000 free calls per month (Google pricing, Dec 2026). One full run is under 30 calls, so it stays inside the free monthly tier.
+
+What the app does with the cache: for each place, the nearest open OpenStreetMap building within 34 m gets the Google name. If that footprint is a generic `building=yes`, it also takes the use-based look and height (for example a casino, hotel, mall, school or shop). If no footprint is near the place, the app adds a simple block beside the nearest road, but only when the spot is clear of roads and other buildings. The key never goes into the cache file.
+
 ## Controls (defaults, all remappable in Settings)
 
 | Action | Input |
@@ -56,6 +70,7 @@ Settings has separate tabs for **Controls**, **Audio** and **About 33610**. Musi
 ## Real data vs. game systems
 
 - **Roads, names, lane counts, road width, building footprints, land use, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL). Road width follows the mapped lane count: 3.6 m lanes on arterials, 3.0–3.4 m lanes on local streets, plus a curb or shoulder allowance. A mapped `width` tag wins over the lane estimate.
+- **Building names and uses near the built-in circuits:** cached Google Places data (`public/data/google-places-33610.json`), when the cache is filled with `npm run places` (see above).
 - **Real street objects:** mapped trees (oak-like and palm), street lamps, speed humps and parked cars in real parking lots. Trees, lamp posts and parked cars are solid: you can hit them. Speed humps give a small hop and cost a little speed.
 - **Terrain elevation:** Copernicus DEM samples via Open-Meteo. The renderer applies a 3× visual scale so slopes read at kart speed.
 - **Inferred:** building heights without map tags, facade styles, pothole positions, pavement discoloration and construction zones. These are seeded per road so they are the same every run.

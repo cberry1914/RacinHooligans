@@ -12,6 +12,7 @@ import type { ActionName, MapData, Profile, RacerDef, ScreenName, Settings, Trac
 import { RoadGraph } from './map/graph';
 import { clamp, formatDistance, formatTime, project, projectLngLat, unproject } from './map/geo';
 import { loadGoogleMaps, googleMapsKey, type GoogleMapsState } from './map/google';
+import { applyGooglePlaces, loadGooglePlacesCache, type PlacesStatus } from './map/places';
 import { buildBuiltinTracks, RACERS, racerById } from './data/tracks';
 import {
   ACTION_META, DEFAULT_CONTROLS, keyLabel, loadCustomTracks, loadProfile, loadSettings, saveCustomTracks,
@@ -30,6 +31,7 @@ let customTracks: Track[] = [];
 let settings: Settings;
 let profile: Profile;
 let googleState: GoogleMapsState = { ready: false, reason: 'Google Maps is still loading.' };
+let placesState: PlacesStatus = { active: false, loaded: 0, matched: 0, added: 0, generated: '', searchCount: 0 };
 
 let app!: HTMLElement;
 let topbar!: HTMLElement;
@@ -87,9 +89,21 @@ function boot() {
 
 async function loadEverything() {
   try {
-    const res = await fetch('/data/tampa33610.json');
+    const [res, placesCache] = await Promise.all([
+      fetch('/data/tampa33610.json'),
+      loadGooglePlacesCache(),
+    ]);
     if (!res.ok) throw new Error(`Map data request failed (${res.status})`);
     data = await res.json() as MapData;
+    // Cached Google Places data names the buildings along the built-in circuits and adds
+    // blocks where Google lists a place that OpenStreetMap does not map yet.
+    if (placesCache && placesCache.places.length) {
+      const merged = applyGooglePlaces(data, placesCache.places);
+      placesState = {
+        active: true, loaded: placesCache.places.length, matched: merged.matched, added: merged.added,
+        generated: placesCache.meta?.generated || '', searchCount: placesCache.meta?.searchCount || 0,
+      };
+    }
     graph = new RoadGraph(data);
     builtinTracks = buildBuiltinTracks(graph);
     settings = loadSettings();
@@ -227,8 +241,8 @@ function renderHome() {
           </div>
           <div class="hero-meta">
             <div><b>${builtinTracks.length}</b><span>built-in circuits</span></div>
-            <div><b>2,448</b><span>real road segments</span></div>
-            <div><b>3,659</b><span>real buildings</span></div>
+            <div><b>${data.roads.length.toLocaleString('en-US')}</b><span>real road segments</span></div>
+            <div><b>${data.buildings.length.toLocaleString('en-US')}</b><span>real buildings</span></div>
             <div><b>5</b><span>racers per grid</span></div>
           </div>
         </div>
@@ -743,7 +757,7 @@ function renderSettings() {
         </div>
         <div class="about-grid">
           <div class="about-card"><span>ROADS</span><b>${data.roads.length.toLocaleString()}</b><p>Drivable ways from residential streets and service lanes to Hillsborough Avenue and I-4.</p></div>
-          <div class="about-card"><span>BUILDINGS</span><b>${data.buildings.length.toLocaleString()}</b><p>Real footprints. Height comes from map tags when present, otherwise from a use-based estimate.</p></div>
+          <div class="about-card"><span>BUILDINGS</span><b>${data.buildings.length.toLocaleString()}</b><p>Real footprints. Height comes from map tags when present, otherwise from a use-based estimate. Names and uses along the built-in circuits come from cached Google Places data.</p></div>
           <div class="about-card"><span>LAND USE</span><b>${data.areas.length.toLocaleString()}</b><p>Parking lots, parks, water, cemeteries, fairgrounds and commercial parcels you can drive onto.</p></div>
           <div class="about-card"><span>TERRAIN</span><b>${data.elevation.rows} × ${data.elevation.cols}</b><p>Real elevation samples drive the road slopes. The engine applies a 3× visual scale so hills and dips read clearly at kart speed.</p></div>
         </div>
@@ -751,7 +765,7 @@ function renderSettings() {
           <div>
             <h3>What is real, and what is play?</h3>
             <ul>
-              <li><b>Real:</b> road geometry, street names, building footprints and land use from OpenStreetMap; terrain heights from Copernicus DEM via Open-Meteo; traffic-signal locations from OpenStreetMap.</li>
+              <li><b>Real:</b> road geometry, street names, building footprints and land use from OpenStreetMap; building names and uses along the built-in circuits from Google Places data (cached in the project); terrain heights from Copernicus DEM via Open-Meteo; traffic-signal locations from OpenStreetMap.</li>
               <li><b>Assumed:</b> building heights without map tags, facade styles, pothole positions, patchwork and construction zones. These are seeded per road so they stay the same every run.</li>
               <li><b>Game:</b> arcade handling, drift boosts, AI racers, checkpoint radius, shortcut bonus and the 3× elevation scale.</li>
             </ul>
@@ -761,10 +775,11 @@ function renderSettings() {
             <p class="about-key-state">${googleState.ready ? '<span class="ok-dot"></span>Google Maps JavaScript API is active. The Track Lab uses it as the basemap, and Street View is available in races.' : '<span class="warn-dot"></span>Google Maps is not active yet. The Track Lab uses the built-in 33610 street map instead.'}</p>
             ${googleMapsKey() ? '' : `<p>To enable it, add <code>VITE_GOOGLE_MAPS_API_KEY</code> to a <code>.env</code> file in the project and restart the dev server. Enable the <b>Maps JavaScript API</b> and <b>Street View</b> for that key. Without a key, everything still works on the bundled map.</p>`}
             <p class="about-key-state small">${esc(googleState.reason || '')}</p>
+            <p class="about-key-state small">${placesState.active ? `<span class="ok-dot"></span>Google Places cache is active: ${placesState.loaded.toLocaleString()} places${placesState.generated ? ` (${esc(placesState.generated)})` : ''}. ${placesState.matched.toLocaleString()} buildings got a name or use and ${placesState.added.toLocaleString()} were added.` : '<span class="warn-dot"></span>No Google Places data is cached yet. Run <code>npm run places</code> with a key that has Places API (New) enabled to fill the cache. Until then, building names and uses come from OpenStreetMap only.'}</p>
           </div>
         </div>
         <div class="settings-note">
-          <b>Data credits:</b> © OpenStreetMap contributors (ODbL) · Elevation: Copernicus DEM via Open-Meteo · Logos, karts, drivers and track names are original to GRIDLINE.
+          <b>Data credits:</b> © OpenStreetMap contributors (ODbL) · Place names and uses: Google Places API (New), cached in this project · Elevation: Copernicus DEM via Open-Meteo · Logos, karts, drivers and track names are original to GRIDLINE.
         </div>
       </div>`;
   }

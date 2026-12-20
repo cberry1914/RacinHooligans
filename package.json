@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
-    "data": "node scripts/build-map-data.mjs"
+    "data": "node scripts/build-map-data.mjs",
+    "places": "tsx scripts/fetch-google-places.mts"
   },
   "dependencies": {
     "@fontsource/barlow-condensed": "^5.3.1",

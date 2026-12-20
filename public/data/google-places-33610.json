@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "source": "Google Places API (New) — Nearby Search",
+    "generated": "",
+    "searchCount": 0,
+    "note": "Empty cache. Run npm run places with a Google key that has Places API (New) enabled to fill it along the built-in circuits."
+  },
+  "places": []
+}
