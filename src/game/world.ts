@@ -1645,18 +1645,24 @@ export class RaceWorld {
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 0.2) continue;
         const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
-        let best: RoadSeg | null = null, bestD = 7 * 7;
+        const tx = (b.x - a.x) / len, tz = (b.z - a.z) / len;
+        let best: RoadSeg | null = null, bestD = 2.2 * 2.2;
         for (const seg of this.segsNear(mid.x, mid.z)) {
           if (!this.isLimitedAccess(this.data.roads[seg.roadIndex][2])) continue;
           const q = nearestOnSegment(mid.x, mid.z, seg.ax, seg.az, seg.bx, seg.bz);
-          if (q.d2 < bestD) { bestD = q.d2; best = seg; }
+          if (q.d2 >= bestD) continue;
+          // The route must run along the highway or ramp, not just pass beside it.
+          const sx = seg.bx - seg.ax, sz = seg.bz - seg.az, sl = Math.hypot(sx, sz) || 1;
+          if (Math.abs((tx * sx + tz * sz) / sl) < 0.85) continue;
+          bestD = q.d2; best = seg;
         }
         if (!best || best.hw < 1.5) continue;
-        const tx = (b.x - a.x) / len, tz = (b.z - a.z) / len;
         const nx = -tz, nz = tx;
-        const seg: BarrierSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, nx, nz, hw: best.hw };
+        // Wall line sits just off the road edge so a kart on the road centerline never touches it.
+        const wallHw = best.hw + 0.3;
+        const seg: BarrierSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, nx, nz, hw: wallHw };
         this.barriers.push(seg);
-        const pad = best.hw + 1;
+        const pad = wallHw + 1;
         const minX = Math.floor((Math.min(a.x, b.x) - pad) / this.barrierCell), maxX = Math.floor((Math.max(a.x, b.x) + pad) / this.barrierCell);
         const minZ = Math.floor((Math.min(a.z, b.z) - pad) / this.barrierCell), maxZ = Math.floor((Math.max(a.z, b.z) + pad) / this.barrierCell);
         for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
@@ -1666,7 +1672,7 @@ export class RaceWorld {
           arr.push(seg);
         }
         for (const side of [-1, 1]) {
-          const ex = mid.x + nx * best.hw * side, ez = mid.z + nz * best.hw * side;
+          const ex = mid.x + nx * wallHw * side, ez = mid.z + nz * wallHw * side;
           posts.push({ x: ex, y: this.heightAt(ex, ez), z: ez, yaw: Math.atan2(tx, tz), len: len + 0.1 });
         }
       }
@@ -1706,7 +1712,8 @@ export class RaceWorld {
         const qx = s.ax + dx * u, qz = s.az + dz * u;
         const lat = (x - qx) * s.nx + (z - qz) * s.nz;
         const limit = s.hw - 0.2 - radius;
-        if (limit < 0.2 || Math.abs(lat) <= limit) continue;
+        // Only karts beside the wall are pushed. A kart far outside the wall line is left alone.
+        if (limit < 0.2 || Math.abs(lat) <= limit || Math.abs(lat) > s.hw + 0.5) continue;
         const depth = Math.abs(lat) - limit;
         if (depth > best.depth) {
           const inward = lat > 0 ? -1 : 1;
