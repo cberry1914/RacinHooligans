@@ -159,6 +159,9 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
   }
   ordered.sort((a, b) => RULES.indexOf(a.rule) - RULES.indexOf(b.rule));
 
+  const recByIdx = new Map<number, Footprint>();
+  for (const rec of records) recByIdx.set(rec.idx, rec);
+
   const usedBuildings = new Set<number>();
   const usedPlaces = new Set<string>();
   const placed: Footprint[] = [];
@@ -183,11 +186,44 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
     if (best >= 0) {
       usedBuildings.add(best);
       const bld = data.buildings[best];
+      const rec = recByIdx.get(best);
       const generic = !bld[2] || bld[2] === 'yes';
       if (!bld[1]) bld[1] = name;
       if (generic) {
         bld[3] = rule.style;
         if (bld[4] < rule.height) bld[4] = rule.height;
+      }
+      // A big place in Google Maps gets a big building here too. When the OSM outline is
+      // a small generic box for a casino, hotel, mall or hall, grow it toward the rule size
+      // if the larger footprint stays clear of roads and other buildings.
+      if (rec && rec.poly && generic && (rule.width >= 18 || rule.height >= 11)) {
+        const curArea = polygonArea(rec.poly);
+        const targetArea = rule.width * rule.depth * 0.72;
+        if (curArea > 1 && curArea < targetArea * 0.78) {
+          const k = Math.min(1.6, Math.sqrt(targetArea / curArea));
+          const grown = rec.poly.map((p) => ({ x: rec.cx + (p.x - rec.cx) * k, z: rec.cz + (p.z - rec.cz) * k }));
+          let clear = true;
+          let grownR = 0;
+          for (const p of grown) grownR = Math.max(grownR, Math.hypot(p.x - rec.cx, p.z - rec.cz));
+          for (const other of records) {
+            if (other.idx === best || !other.poly) continue;
+            if (Math.hypot(other.cx - rec.cx, other.cz - rec.cz) > grownR + other.r + 4) continue;
+            if (polyClose(grown, other.poly, 0.8)) { clear = false; break; }
+          }
+          if (clear) {
+            const grownLL: LngLat[] = grown.map((p) => {
+              const ll = unproject(p.x, p.z);
+              return [Math.round(ll.lng * 1e6) / 1e6, Math.round(ll.lat * 1e6) / 1e6] as LngLat;
+            });
+            if (clearOfRoads(segs, rec.cx, rec.cz, grownLL)) {
+              bld[5] = grownLL;
+              rec.poly = grown;
+              let r = 0;
+              for (const p of grown) r = Math.max(r, Math.hypot(p.x - rec.cx, p.z - rec.cz));
+              rec.r = r;
+            }
+          }
+        }
       }
       stats.matched++;
       continue;
@@ -217,6 +253,26 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
   }
 
   return stats;
+}
+
+function polyClose(a: Vec2[], b: Vec2[], gap: number): boolean {
+  const g2 = gap * gap;
+  for (const p of a) if (pointInPolygon(p.x, p.z, b)) return true;
+  for (const p of b) if (pointInPolygon(p.x, p.z, a)) return true;
+  for (let i = 0; i < a.length; i++) {
+    const a1 = a[i], a2 = a[(i + 1) % a.length];
+    for (let j = 0; j < b.length; j++) {
+      const b1 = b[j], b2 = b[(j + 1) % b.length];
+      const d2 = Math.min(
+        nearestOnSegment(a1.x, a1.z, b1.x, b1.z, b2.x, b2.z).d2,
+        nearestOnSegment(a2.x, a2.z, b1.x, b1.z, b2.x, b2.z).d2,
+        nearestOnSegment(b1.x, b1.z, a1.x, a1.z, a2.x, a2.z).d2,
+        nearestOnSegment(b2.x, b2.z, a1.x, a1.z, a2.x, a2.z).d2,
+      );
+      if (d2 < g2) return true;
+    }
+  }
+  return false;
 }
 
 function nearestRoadDir(segs: RoadSeg2[], x: number, z: number): Vec2 {

@@ -49,8 +49,8 @@ interface BarrierSeg {
   ax: number; az: number; bx: number; bz: number; nx: number; nz: number; hw: number;
 }
 
-interface OBB {
-  cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hd: number;
+interface BuildingBox {
+  poly: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number;
   baseY: number; height: number; name: string;
 }
 
@@ -145,6 +145,30 @@ function densify(pts: Vec2[], maxLen: number): Vec2[] {
   return out;
 }
 
+/** Squared distance from a point to a polygon (zero inside it). */
+function pointPolyDist2(poly: Vec2[], x: number, z: number): number {
+  if (pointInPolygon(x, z, poly)) return 0;
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const d2 = nearestOnSegment(x, z, a.x, a.z, b.x, b.z).d2;
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
+/** Squared distance between two segments (zero when they cross). */
+function segSegDist2(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): number {
+  const cross = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) => (qx - px) * (rz - pz) - (qz - pz) * (rx - px);
+  const o1 = cross(ax, az, bx, bz, cx, cz), o2 = cross(ax, az, bx, bz, dx, dz);
+  const o3 = cross(cx, cz, dx, dz, ax, az), o4 = cross(cx, cz, dx, dz, bx, bz);
+  if ((o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0)) return 0;
+  return Math.min(
+    nearestOnSegment(ax, az, cx, cz, dx, dz).d2, nearestOnSegment(bx, bz, cx, cz, dx, dz).d2,
+    nearestOnSegment(cx, cz, ax, az, bx, bz).d2, nearestOnSegment(dx, dz, ax, az, bx, bz).d2,
+  );
+}
+
 /** Replaces sharp corners with short curves so the painted course line flows through turns. */
 function roundPolyline(pts: Vec2[], radius: number): Vec2[] {
   if (pts.length < 3) return pts;
@@ -210,6 +234,8 @@ export class RaceWorld {
   sky: THREE.Mesh;
   hotspots: THREE.Sprite[] = [];
   startGate: THREE.Group | null = null;
+  /** Number of fill-in buildings added along the streets for this track. */
+  infillBuildings = 0;
   sceneryNear = 700;
 
   private roadConditions: RoadCondition[] = [];
@@ -218,7 +244,7 @@ export class RaceWorld {
   private roadSegsByIndex = new Map<number, RoadSeg[]>();
   private corridor = new Uint8Array(1);
   private parkingPolys: { poly: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
-  private buildingGrid = new Map<string, OBB[]>();
+  private buildingGrid = new Map<string, BuildingBox[]>();
   private buildingCell = 56;
   private potholes: Pothole[] = [];
   private potholeGrid = new Map<string, Pothole[]>();
@@ -238,6 +264,7 @@ export class RaceWorld {
   private carCount = 0;
   private routeSamples: Vec2[] = [];
   private routeMats: THREE.MeshBasicMaterial[] = [];
+  private routeMeshes: THREE.Mesh[] = [];
   private minElev: number;
   private elevScale = 3;
   private tmpMat = new THREE.Matrix4();
@@ -615,6 +642,7 @@ export class RaceWorld {
     const sidewalkB = new GeoBuilder();
     const yellowB = new GeoBuilder(), whiteB = new GeoBuilder();
     const corridorRadius = this.sceneryNear + 130;
+    this.corridor = new Uint8Array(this.data.roads.length);
 
     for (let ri = 0; ri < this.data.roads.length; ri++) {
       const road = this.data.roads[ri];
@@ -744,32 +772,41 @@ export class RaceWorld {
     const styles: FacadeStyle[] = ['brick', 'concrete', 'glass', 'stucco', 'industrial', 'garage'];
     for (const s of styles) { wallB[s] = new GeoBuilder(); roofB[s] = new GeoBuilder(); }
     const named: { name: string; x: number; z: number; y: number; area: number; height: number }[] = [];
-    const corridorRadius = this.sceneryNear;
+    const corridorRadius = this.sceneryNear + 130;
 
-    for (const bld of this.data.buildings) {
-      const pts = bld[5].map((p) => projectLngLat(p));
-      const area = polygonArea(pts);
-      if (area < 26) continue;
-      const c = polygonCentroid(pts);
-      if (!this.nearRoute(c.x, c.z, corridorRadius)) continue;
-      const rawH = bld[4];
-      const height = clamp(rawH, 2.9, 62);
-      let style = bld[3] as FacadeStyle;
-      // Rebalance unnamed low buildings so the district has a believable material mix.
-      if (style === 'brick' && height < 9 && !bld[1]) {
-        const m = bld[0] % 10;
-        if (m < 4) style = 'stucco'; else if (m < 6) style = 'concrete';
+    // Footprints of every building in the map, for keeping new fill-in buildings clear of them.
+    const fpCell = 48;
+    interface FootprintRec { poly: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number; }
+    const fpGrid = new Map<string, FootprintRec[]>();
+    const addFootprint = (poly: Vec2[]) => {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of poly) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+      const rec: FootprintRec = { poly, minX, maxX, minZ, maxZ };
+      for (let gx = Math.floor((minX - 3) / fpCell); gx <= Math.floor((maxX + 3) / fpCell); gx++) {
+        for (let gz = Math.floor((minZ - 3) / fpCell); gz <= Math.floor((maxZ + 3) / fpCell); gz++) {
+          const key = `${gx},${gz}`;
+          let arr = fpGrid.get(key);
+          if (!arr) { arr = []; fpGrid.set(key, arr); }
+          arr.push(rec);
+        }
       }
+    };
+    for (const bld of this.data.buildings) addFootprint(bld[5].map((p) => projectLngLat(p)));
+
+    /** Adds one building to the merged walls, roof and collision grid. */
+    const emit = (pts: Vec2[], name: string, rawStyle: FacadeStyle, height: number) => {
+      const style: FacadeStyle = wallB[rawStyle] ? rawStyle : 'concrete';
+      const c = polygonCentroid(pts);
+      const area = polygonArea(pts);
       const wb = wallB[style], rb = roofB[style];
       const base = this.heightAt(c.x, c.z);
       const roofY = base + height;
       const uvH = (height + 2.6) / 9.2;
 
       // Walls.
-      const cleaned = pts;
       let cum = 0;
-      for (let i = 0; i < cleaned.length; i++) {
-        const a = cleaned[i], b = cleaned[(i + 1) % cleaned.length];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 0.25) continue;
         const ay = this.heightAt(a.x, a.z) - 2.6, by = this.heightAt(b.x, b.z) - 2.6;
@@ -780,11 +817,11 @@ export class RaceWorld {
         cum += len;
       }
       // Roof.
-      const contour = cleaned.map((p) => new THREE.Vector2(p.x, p.z));
+      const contour = pts.map((p) => new THREE.Vector2(p.x, p.z));
       let faces: number[][] = [];
       try { faces = THREE.ShapeUtils.triangulateShape(contour, []); } catch { faces = []; }
       for (const f of faces) {
-        const a = cleaned[f[0]], b = cleaned[f[1]], d = cleaned[f[2]];
+        const a = pts[f[0]], b = pts[f[1]], d = pts[f[2]];
         if (!a || !b || !d) continue;
         const A: P3 = [a.x, roofY, a.z], B: P3 = [b.x, roofY, b.z], C: P3 = [d.x, roofY, d.z];
         const ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
@@ -793,9 +830,234 @@ export class RaceWorld {
           [tri[0][0] / 8, tri[0][2] / 8], [tri[1][0] / 8, tri[1][2] / 8], [tri[2][0] / 8, tri[2][2] / 8],
         ], [0, 1, 0]);
       }
-      this.addBuildingCollision(cleaned, c.x, c.z, base, height, bld[1]);
-      if (bld[1] && area > 280 && height >= 7) named.push({ name: bld[1], x: c.x, z: c.z, y: roofY, area, height });
+      this.addBuildingCollision(pts, base, height, name);
+      if (name && area > 280 && height >= 7) named.push({ name, x: c.x, z: c.z, y: roofY, area, height });
+    };
+
+    // Route segments, so a mapped roof or building that sits on the race line can be left out.
+    const routeSegs: { ax: number; az: number; bx: number; bz: number }[] = [];
+    for (const leg of this.track.legs) {
+      let prev = project(leg.points[0].lat, leg.points[0].lng);
+      for (let i = 1; i < leg.points.length; i++) {
+        const cur = project(leg.points[i].lat, leg.points[i].lng);
+        routeSegs.push({ ax: prev.x, az: prev.z, bx: cur.x, bz: cur.z });
+        prev = cur;
+      }
     }
+    const onRoute = (poly: Vec2[]): boolean => {
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        for (const s of routeSegs) {
+          if (Math.max(a.x, b.x) + 1.3 < Math.min(s.ax, s.bx) || Math.min(a.x, b.x) - 1.3 > Math.max(s.ax, s.bx)) continue;
+          if (Math.max(a.z, b.z) + 1.3 < Math.min(s.az, s.bz) || Math.min(a.z, b.z) - 1.3 > Math.max(s.az, s.bz)) continue;
+          if (segSegDist2(a.x, a.z, b.x, b.z, s.ax, s.az, s.bx, s.bz) < 1.3 * 1.3) return true;
+        }
+      }
+      return false;
+    };
+
+    // 1) Every mapped OpenStreetMap building near the track corridor.
+    for (const bld of this.data.buildings) {
+      const pts = bld[5].map((p) => projectLngLat(p));
+      const area = polygonArea(pts);
+      if (area < 14) continue;
+      const c = polygonCentroid(pts);
+      if (!this.nearRoute(c.x, c.z, corridorRadius)) continue;
+      // A mapped roof or hall right on the race line would block the karts; leave it out.
+      if (onRoute(pts)) continue;
+      const rawH = bld[4];
+      const type = (bld[2] || '').toLowerCase();
+      const houseType = /house|detached|bungalow|villa|farmhouse/.test(type);
+      // Small unnamed low footprints in town are homes: keep them house-sized, never a block.
+      const isHouse = !bld[1] && (houseType || (area < 135 && rawH <= 7.6 && (type === 'yes' || type === 'roof' || type === 'residential' || type === '')));
+      let height = clamp(rawH, 2.9, 62);
+      let style = bld[3] as FacadeStyle;
+      if (isHouse) {
+        height = clamp(rawH, 4.0, 6.4);
+        style = bld[0] % 5 === 0 ? 'brick' : 'stucco';
+      } else if (style === 'brick' && height < 9 && !bld[1]) {
+        // Rebalance unnamed low buildings so the district has a believable material mix.
+        const m = bld[0] % 10;
+        if (m < 4) style = 'stucco'; else if (m < 6) style = 'concrete';
+      }
+      emit(pts, bld[1] || '', style, height);
+    }
+
+    // 2) Fill gaps along the streets near the route where the map has no building.
+    // Homes go on quiet streets; shops and bigger blocks go on wider streets or inside commercial land.
+    interface AreaPoly { poly: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number; }
+    const rectOf = (poly: Vec2[]): AreaPoly => {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of poly) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+      return { poly, minX, maxX, minZ, maxZ };
+    };
+    const blockedAreas: AreaPoly[] = [];
+    const residentialAreas: AreaPoly[] = [];
+    const commercialAreas: AreaPoly[] = [];
+    const industrialAreas: AreaPoly[] = [];
+    for (const area of this.data.areas) {
+      const poly = area[3].map((p) => projectLngLat(p));
+      if (['park', 'recreation', 'event', 'cemetery', 'water'].includes(area[2])) blockedAreas.push(rectOf(poly));
+      else if (area[2] === 'residential') residentialAreas.push(rectOf(poly));
+      else if (area[2] === 'commercial') commercialAreas.push(rectOf(poly));
+      else if (area[2] === 'industrial') industrialAreas.push(rectOf(poly));
+    }
+    const inArea = (list: AreaPoly[], x: number, z: number): boolean => {
+      for (const a of list) {
+        if (x < a.minX || x > a.maxX || z < a.minZ || z > a.maxZ) continue;
+        if (pointInPolygon(x, z, a.poly)) return true;
+      }
+      return false;
+    };
+    const inParking = (x: number, z: number): boolean => {
+      for (const pk of this.parkingPolys) {
+        if (x < pk.minX || x > pk.maxX || z < pk.minZ || z > pk.maxZ) continue;
+        if (pointInPolygon(x, z, pk.poly)) return true;
+      }
+      return false;
+    };
+    const clearOfRoadsAt = (x: number, z: number, pad: number): boolean => {
+      for (const s of this.segsNear(x, z)) {
+        const q = nearestOnSegment(x, z, s.ax, s.az, s.bx, s.bz);
+        if (Math.sqrt(q.d2) - s.hw < pad) return false;
+      }
+      return true;
+    };
+    const clearOfBuildingsAt = (poly: Vec2[], minX: number, maxX: number, minZ: number, maxZ: number): boolean => {
+      const pad = 2.0;
+      const seen = new Set<FootprintRec>();
+      for (let gx = Math.floor((minX - pad) / fpCell); gx <= Math.floor((maxX + pad) / fpCell); gx++) {
+        for (let gz = Math.floor((minZ - pad) / fpCell); gz <= Math.floor((maxZ + pad) / fpCell); gz++) {
+          const arr = fpGrid.get(`${gx},${gz}`);
+          if (!arr) continue;
+          for (const rec of arr) {
+            if (seen.has(rec)) continue;
+            seen.add(rec);
+            if (rec.maxX + pad < minX || rec.minX - pad > maxX || rec.maxZ + pad < minZ || rec.minZ - pad > maxZ) continue;
+            let close = false;
+            for (let i = 0; i < poly.length && !close; i++) {
+              const a = poly[i], b = poly[(i + 1) % poly.length];
+              if (pointPolyDist2(rec.poly, a.x, a.z) < pad * pad || pointPolyDist2(poly, rec.poly[0].x, rec.poly[0].z) < pad * pad) close = true;
+            }
+            if (close) return false;
+            for (let i = 0; i < poly.length && !close; i++) {
+              const a = poly[i], b = poly[(i + 1) % poly.length];
+              for (let j = 0; j < rec.poly.length; j++) {
+                const c = rec.poly[j], d = rec.poly[(j + 1) % rec.poly.length];
+                if (segSegDist2(a.x, a.z, b.x, b.z, c.x, c.z, d.x, d.z) < pad * pad) { close = true; break; }
+              }
+            }
+            if (close) return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    const INFILL_RANGE = 420;
+    const INFILL_CLASSES = new Set(['residential', 'living_street', 'unclassified', 'road', 'service', 'tertiary', 'secondary', 'primary']);
+    const MAX_INFILL = 1400;
+    const marginX = this.terrainHalfW - 30, marginZ = this.terrainHalfD - 30;
+    let infillCount = 0;
+
+    for (let ri = 0; ri < this.data.roads.length && infillCount < MAX_INFILL; ri++) {
+      if (!this.corridor[ri]) continue;
+      const road = this.data.roads[ri];
+      const cls = road[2];
+      if (!INFILL_CLASSES.has(cls)) continue;
+      const surface = road[5];
+      if (surface === 'dirt' || surface === 'gravel' || surface === 'grass') continue;
+      const raw = road[10].map((p) => projectLngLat(p));
+      if (!raw.some((p) => this.nearRoute(p.x, p.z, INFILL_RANGE))) continue;
+      const rng = seededRandom((road[9] * 2654435761 + 97) >>> 0);
+      const hw = this.roadWidth(ri) / 2;
+
+      for (const side of [-1, 1]) {
+        let nextAt = 3 + rng() * 10;
+        let walked = 0;
+        for (let i = 1; i < raw.length && infillCount < MAX_INFILL; i++) {
+          const a = raw[i - 1], b = raw[i];
+          const len = Math.hypot(b.x - a.x, b.z - a.z);
+          if (len < 0.05) continue;
+          const tx = (b.x - a.x) / len, tz = (b.z - a.z) / len;
+          const nx = -tz, nz = tx;
+          const segStart = walked;
+          while (nextAt <= segStart + len - 0.5 && infillCount < MAX_INFILL) {
+            const t = (nextAt - segStart) / len;
+            const px = a.x + (b.x - a.x) * t, pz = a.z + (b.z - a.z) * t;
+            // Pick a lot that fits the street and the land around it.
+            const inRes = inArea(residentialAreas, px, pz);
+            const inInd = inArea(industrialAreas, px, pz);
+            const inCom = inArea(commercialAreas, px, pz);
+            let kind: 'house' | 'shop' | 'block' | 'warehouse';
+            if (cls === 'residential' || cls === 'living_street') kind = rng() < 0.94 ? 'house' : 'shop';
+            else if (inInd) kind = rng() < 0.7 ? 'warehouse' : 'block';
+            else if (inCom) kind = rng() < 0.5 ? 'block' : 'shop';
+            else if (inRes) kind = rng() < 0.85 ? 'house' : 'shop';
+            else if (cls === 'secondary' || cls === 'primary') kind = rng() < 0.62 ? 'block' : 'shop';
+            else kind = rng() < 0.6 ? 'house' : 'shop';
+
+            let w: number, d: number, h: number, style: FacadeStyle, setback: number;
+            if (kind === 'house') {
+              w = 9 + rng() * 4.2; d = 7.8 + rng() * 3.2; h = 4.1 + rng() * 2.3;
+              style = rng() < 0.22 ? 'brick' : 'stucco'; setback = 6.0 + rng() * 3.2;
+            } else if (kind === 'shop') {
+              w = 11 + rng() * 6.5; d = 9 + rng() * 4; h = 5.2 + rng() * 3.2;
+              style = (['brick', 'stucco', 'concrete'] as FacadeStyle[])[Math.floor(rng() * 3)]; setback = 4.6 + rng() * 2.6;
+            } else if (kind === 'warehouse') {
+              w = 18 + rng() * 10; d = 13 + rng() * 6; h = 7 + rng() * 4;
+              style = 'industrial'; setback = 6 + rng() * 4;
+            } else {
+              w = 16 + rng() * 11; d = 12 + rng() * 6; h = 7 + rng() * 7;
+              if (rng() < 0.14) { h = 15 + rng() * 9; style = 'glass'; } else style = rng() < 0.5 ? 'concrete' : 'brick';
+              setback = 5 + rng() * 4;
+            }
+            const spacing = w + (kind === 'house' ? 5 + rng() * 5 : 7 + rng() * 9);
+            nextAt += spacing;
+
+            // Depth runs away from the road; width runs along it.
+            const vx = nx * side, vz = nz * side;
+            const front = hw + setback;
+            const hw2 = w / 2;
+            const corner = (along: number, away: number): Vec2 => ({ x: px + tx * along + vx * away, z: pz + tz * along + vz * away });
+            const poly: Vec2[] = [
+              corner(-hw2, front), corner(hw2, front), corner(hw2, front + d), corner(-hw2, front + d),
+            ];
+            let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (const p of poly) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+            const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
+            if (Math.abs(cx - this.worldCenter.x) > marginX || Math.abs(cz - this.worldCenter.z) > marginZ) continue;
+            if (!this.nearRoute(cx, cz, INFILL_RANGE)) continue;
+            // Clear of the route paint.
+            if (this.routeDist(cx, cz) < hw + 5.5) continue;
+            // Clear of water, parks, fairgrounds, cemeteries and parking lots.
+            if (inParking(cx, cz) || inArea(blockedAreas, cx, cz)) continue;
+            let blockedSpot = false;
+            for (const p of poly) if (inParking(p.x, p.z) || inArea(blockedAreas, p.x, p.z)) { blockedSpot = true; break; }
+            if (blockedSpot) continue;
+            // Clear of every road surface with a small pavement gap.
+            const midPts: Vec2[] = [
+              { x: cx, z: cz }, ...poly,
+              { x: (poly[0].x + poly[1].x) / 2, z: (poly[0].z + poly[1].z) / 2 },
+              { x: (poly[1].x + poly[2].x) / 2, z: (poly[1].z + poly[2].z) / 2 },
+              { x: (poly[2].x + poly[3].x) / 2, z: (poly[2].z + poly[3].z) / 2 },
+              { x: (poly[3].x + poly[0].x) / 2, z: (poly[3].z + poly[0].z) / 2 },
+            ];
+            let roadClear = true;
+            for (const p of midPts) if (!clearOfRoadsAt(p.x, p.z, 0.8)) { roadClear = false; break; }
+            if (!roadClear) continue;
+            if (!clearOfBuildingsAt(poly, minX, maxX, minZ, maxZ)) continue;
+
+            emit(poly, '', style, h);
+            addFootprint(poly);
+            infillCount++;
+          }
+          walked += len;
+        }
+      }
+    }
+
+    this.infillBuildings = infillCount;
 
     const roofMatBase = (tint: number) => new THREE.MeshStandardMaterial({ map: roofTexture(), color: tint, roughness: 0.95, side: THREE.DoubleSide });
     const roofTints: Record<string, number> = { brick: 0xb7a79e, concrete: 0xb9bab6, glass: 0x9aa5a9, stucco: 0xc9bca5, industrial: 0xa5a9a8, garage: 0xa8a7a3 };
@@ -836,33 +1098,17 @@ export class RaceWorld {
     }
   }
 
-  private addBuildingCollision(pts: Vec2[], cx: number, cz: number, baseY: number, height: number, name: string) {
-    // Oriented box aligned to the longest footprint edge.
-    let bestLen = 0, bi = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i], b = pts[(i + 1) % pts.length];
-      const l = Math.hypot(b.x - a.x, b.z - a.z);
-      if (l > bestLen) { bestLen = l; bi = i; }
-    }
-    if (bestLen < 0.5) return;
-    const a = pts[bi], b = pts[(bi + 1) % pts.length];
-    const ux = (b.x - a.x) / bestLen, uz = (b.z - a.z) / bestLen;
-    const vx = -uz, vz = ux;
-    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-    for (const p of pts) {
-      const lu = p.x * ux + p.z * uz, lv = p.x * vx + p.z * vz;
-      if (lu < minU) minU = lu; if (lu > maxU) maxU = lu;
-      if (lv < minV) minV = lv; if (lv > maxV) maxV = lv;
-    }
-    const cu = (minU + maxU) / 2, cv = (minV + maxV) / 2;
-    const box: OBB = {
-      cx: ux * cu + vx * cv, cz: uz * cu + vz * cv, ux, uz, vx, vz,
-      hw: (maxU - minU) / 2, hd: (maxV - minV) / 2, baseY, height, name,
-    };
-    const rad = Math.max(box.hw, box.hd) + 2.5;
-    const minX = Math.floor((box.cx - rad) / this.buildingCell), maxX = Math.floor((box.cx + rad) / this.buildingCell);
-    const minZ = Math.floor((box.cz - rad) / this.buildingCell), maxZ = Math.floor((box.cz + rad) / this.buildingCell);
-    for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+  /** Registers a building footprint for collision. The real outline is used, so L-shaped
+   *  buildings do not block the road that runs along their open side. */
+  private addBuildingCollision(pts: Vec2[], baseY: number, height: number, name: string) {
+    if (pts.length < 3) return;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of pts) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+    const box: BuildingBox = { poly: pts, minX, maxX, minZ, maxZ, baseY, height, name };
+    const pad = 2.5;
+    const gx0 = Math.floor((minX - pad) / this.buildingCell), gx1 = Math.floor((maxX + pad) / this.buildingCell);
+    const gz0 = Math.floor((minZ - pad) / this.buildingCell), gz1 = Math.floor((maxZ + pad) / this.buildingCell);
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
       const key = `${gx},${gz}`;
       let arr = this.buildingGrid.get(key);
       if (!arr) { arr = []; this.buildingGrid.set(key, arr); }
@@ -878,26 +1124,28 @@ export class RaceWorld {
       if (!arr) continue;
       for (const b of arr) {
         if (y > b.baseY + b.height + 0.1) continue;
-        const dx = x - b.cx, dz = z - b.cz;
-        const px = dx * b.ux + dz * b.uz, pz = dx * b.vx + dz * b.vz;
-        const qx = clamp(px, -b.hw, b.hw), qz = clamp(pz, -b.hd, b.hd);
-        let ox = px - qx, oz = pz - qz;
-        let dist = Math.hypot(ox, oz);
-        let depth = 0;
-        if (dist > radius) continue;
-        if (dist < 1e-5) {
-          // Centre is inside the box: push out along the nearest face.
-          const penX = b.hw - Math.abs(px), penZ = b.hd - Math.abs(pz);
-          if (penX < penZ) { ox = Math.sign(px) || 1; oz = 0; depth = penX + radius; }
-          else { ox = 0; oz = Math.sign(pz) || 1; depth = penZ + radius; }
-          dist = 1;
+        if (x < b.minX - radius || x > b.maxX + radius || z < b.minZ - radius || z > b.maxZ + radius) continue;
+        const poly = b.poly;
+        let bestD2 = Infinity, qx = 0, qz = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i], c = poly[(i + 1) % poly.length];
+          const q = nearestOnSegment(x, z, a.x, a.z, c.x, c.z);
+          if (q.d2 < bestD2) { bestD2 = q.d2; qx = q.x; qz = q.z; }
+        }
+        const dist = Math.sqrt(bestD2);
+        const inside = pointInPolygon(x, z, poly);
+        let nx: number, nz: number, depth: number;
+        if (inside) {
+          // Centre is inside the footprint: push out through the nearest wall.
+          if (dist < 1e-6) continue;
+          nx = (qx - x) / dist; nz = (qz - z) / dist;
+          depth = dist + radius;
         } else {
+          if (dist >= radius || dist < 1e-6) continue;
+          nx = (x - qx) / dist; nz = (z - qz) / dist;
           depth = radius - dist;
-          ox /= dist; oz /= dist;
         }
-        if (depth > best.depth) {
-          best = { hit: true, nx: b.ux * ox + b.vx * oz, nz: b.uz * ox + b.vz * oz, depth, name: b.name };
-        }
+        if (depth > best.depth) best = { hit: true, nx, nz, depth, name: b.name };
       }
     }
     return best;
@@ -1569,6 +1817,7 @@ export class RaceWorld {
       mesh.frustumCulled = false;
       this.scene.add(mesh);
       this.routeMats.push(mat);
+      this.routeMeshes.push(mesh);
     }
   }
 
@@ -1740,13 +1989,22 @@ export class RaceWorld {
       }
       v.group.visible = true;
     }
-    // Bright chevrons on the leg to the next pin; dim chevrons on the other legs.
+    // Bright chevrons on the leg to the next pin, dim chevrons on legs still to come.
+    // A leg whose pin has been touched this lap loses its chevrons so it cannot point back at the old pin.
     const nl = this.routeMats.length;
     const activeLeg = nl ? (nextPin - 1 + nl) % nl : -1;
     for (let i = 0; i < nl; i++) {
-      const m = this.routeMats[i];
-      if (i === activeLeg) { m.color.setHex(0xffc93c); m.opacity = 0.95; }
-      else { m.color.setHex(0xffe2a0); m.opacity = 0.3; }
+      const m = this.routeMats[i], mesh = this.routeMeshes[i];
+      if (i === activeLeg) {
+        m.color.setHex(0xffc93c); m.opacity = 0.95;
+        if (mesh) mesh.visible = true;
+      } else if (activeLeg >= 0 && i < activeLeg) {
+        m.opacity = 0;
+        if (mesh) mesh.visible = false;
+      } else {
+        m.color.setHex(0xffe2a0); m.opacity = 0.3;
+        if (mesh) mesh.visible = true;
+      }
     }
     void lap; void totalLaps;
   }
