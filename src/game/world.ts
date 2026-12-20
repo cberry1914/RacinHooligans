@@ -44,6 +44,11 @@ interface RoadSeg {
   ax: number; az: number; bx: number; bz: number; hw: number; roadIndex: number; major: boolean;
 }
 
+/** Wall line along a route leg that uses an interstate or ramp. Karts must stay between the walls. */
+interface BarrierSeg {
+  ax: number; az: number; bx: number; bz: number; nx: number; nz: number; hw: number;
+}
+
 interface OBB {
   cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hd: number;
   baseY: number; height: number; name: string;
@@ -125,6 +130,19 @@ const TERRAIN_SEG_Z = 118;
 function raceRoadWidth(w: number): number {
   const extra = w < 9 ? 1.6 : w < 12 ? 1.0 : 0;
   return Math.min(20, w + extra);
+}
+
+/** Adds points along long straight segments so the road follows the terrain instead of floating over it. */
+function densify(pts: Vec2[], maxLen: number): Vec2[] {
+  if (pts.length < 2) return pts;
+  const out: Vec2[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const steps = Math.max(1, Math.ceil(len / maxLen));
+    for (let k = 1; k <= steps; k++) out.push({ x: a.x + (b.x - a.x) * (k / steps), z: a.z + (b.z - a.z) * (k / steps) });
+  }
+  return out;
 }
 
 /** Replaces sharp corners with short curves so the painted course line flows through turns. */
@@ -214,6 +232,9 @@ export class RaceWorld {
   private solidGrid = new Map<string, SolidProp[]>();
   private solidCell = 16;
   private solidCount = 0;
+  private barriers: BarrierSeg[] = [];
+  private barrierGrid = new Map<string, BarrierSeg[]>();
+  private barrierCell = 16;
   private carCount = 0;
   private routeSamples: Vec2[] = [];
   private routeMats: THREE.MeshBasicMaterial[] = [];
@@ -265,6 +286,7 @@ export class RaceWorld {
     this.buildTrafficSignals();
     this.buildPins();
     this.buildRouteLine();
+    this.buildBarriers();
     this.buildFinishGate();
   }
 
@@ -524,21 +546,65 @@ export class RaceWorld {
 
   private addStrip(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offLeft: number, offRight: number, lift: number, vScale: number, filter?: (i: number) => boolean) {
     if (pts.length < 2) return;
-    const L: P3[] = [], R: P3[] = [];
+    // Split wide strips across their width too, so the surface follows the terrain under the whole road.
+    const cols = Math.max(1, Math.ceil(Math.abs(offLeft - offRight) / 4));
+    const grid: P3[][] = [];
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i], f = frames[i];
-      const lx = p.x + f.nx * offLeft * f.mit, lz = p.z + f.nz * offLeft * f.mit;
-      const rx = p.x + f.nx * offRight * f.mit, rz = p.z + f.nz * offRight * f.mit;
-      L.push([lx, this.heightAt(lx, lz) + lift, lz]);
-      R.push([rx, this.heightAt(rx, rz) + lift, rz]);
+      const row: P3[] = [];
+      for (let c = 0; c <= cols; c++) {
+        const off = offLeft + (offRight - offLeft) * (c / cols);
+        const x = p.x + f.nx * off * f.mit, z = p.z + f.nz * off * f.mit;
+        row.push([x, this.heightAt(x, z) + lift, z]);
+      }
+      grid.push(row);
     }
     let dist = 0;
     for (let i = 1; i < pts.length; i++) {
       const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
       if (filter && !filter(i - 1)) { dist += segLen; continue; }
       const v0 = dist / vScale, v1 = (dist + segLen) / vScale;
-      b.quad(L[i - 1], L[i], R[i], R[i - 1], [[0, v0], [0, v1], [1, v1], [1, v0]], [0, 1, 0]);
+      for (let c = 0; c < cols; c++) {
+        const u0 = c / cols, u1 = (c + 1) / cols;
+        b.quad(grid[i - 1][c], grid[i][c], grid[i][c + 1], grid[i - 1][c + 1],
+          [[u0, v0], [u0, v1], [u1, v1], [u1, v0]], [0, 1, 0]);
+      }
       dist += segLen;
+    }
+  }
+
+  /** Dashed white lane divider along a road at a lateral offset from the centreline. */
+  private addDashedLine(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offset: number, lift: number, width: number, dash: number, gap: number) {
+    const period = dash + gap;
+    const hw2 = width / 2;
+    let dist = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], c = pts[i];
+      const segLen = Math.hypot(c.x - a.x, c.z - a.z);
+      if (segLen < 1e-4) { continue; }
+      const f0 = frames[i - 1], f1 = frames[i];
+      let s = dist;
+      const end = dist + segLen;
+      while (s < end) {
+        const phase = s % period;
+        if (phase >= dash) { s += period - phase; continue; }
+        const s1 = Math.min(end, s + (dash - phase));
+        const build = (t: number) => {
+          const px = a.x + (c.x - a.x) * t, pz = a.z + (c.z - a.z) * t;
+          let nx = f0.nx + (f1.nx - f0.nx) * t, nz = f0.nz + (f1.nz - f0.nz) * t;
+          const nl = Math.hypot(nx, nz) || 1;
+          nx /= nl; nz /= nl;
+          const mit = f0.mit + (f1.mit - f0.mit) * t;
+          const cx = px + nx * offset * mit, cz = pz + nz * offset * mit;
+          const lx = cx + nx * hw2, lz = cz + nz * hw2, rx = cx - nx * hw2, rz = cz - nz * hw2;
+          return { lx, lz, ly: this.heightAt(lx, lz) + lift, rx, rz, ry: this.heightAt(rx, rz) + lift };
+        };
+        const A = build((s - dist) / segLen), B = build((s1 - dist) / segLen);
+        b.quad([A.lx, A.ly, A.lz], [B.lx, B.ly, B.lz], [B.rx, B.ry, B.rz], [A.rx, A.ry, A.rz],
+          [[0, 0], [0, 1], [1, 1], [1, 0]], [0, 1, 0]);
+        s = s1 + 1e-4;
+      }
+      dist = end;
     }
   }
 
@@ -565,8 +631,11 @@ export class RaceWorld {
       }
       if (!near) continue;
       this.corridor[ri] = 1;
+      // Long OSM segments are split so the road bends with the terrain and never floats over the ground.
+      const densePts = densify(pts, 3);
       const surface = road[5];
-      const frames = this.ribbonFrames(pts);
+      const frames = this.ribbonFrames(densePts);
+      pts.length = 0; pts.push(...densePts);
       const hw = this.roadWidth(ri) / 2;
       const vScale = surface === 'concrete' ? 12 : surface === 'dirt' || surface === 'gravel' ? 8 : 14;
       this.addStrip(roadBuilders[surface] || roadBuilders.asphalt, frames, pts, hw, -hw, 0.1, vScale);
@@ -601,6 +670,16 @@ export class RaceWorld {
         if (this.roadWidth(ri) >= 9.4) {
           this.addStrip(whiteB, frames, pts, hw - 0.3, hw - 0.42, 0.118, 10);
           this.addStrip(whiteB, frames, pts, -(hw - 0.3), -(hw - 0.42), 0.118, 10);
+        }
+        // Mapped lane count: draw dashed lane dividers so multi-lane roads read as multi-lane.
+        const lanes = Math.max(1, Math.round(road[4] || 1));
+        if (lanes >= 3) {
+          const laneW = (hw * 2) / lanes;
+          for (let li = 1; li < lanes; li++) {
+            const off = (li - lanes / 2) * laneW;
+            if (Math.abs(off) < 0.45) continue; // two-way centre line stays yellow
+            this.addDashedLine(whiteB, frames, pts, off, 0.118, 0.14, 3.0, 6.0);
+          }
         }
       }
     }
@@ -1547,6 +1626,95 @@ export class RaceWorld {
     group.add(line);
     this.scene.add(group);
     this.startGate = group;
+  }
+
+  // ---------------------------------------------------------------- interstate barriers
+  private isLimitedAccess(cls: string): boolean {
+    return cls === 'motorway' || cls === 'motorway_link' || cls === 'trunk' || cls === 'trunk_link';
+  }
+
+  /** Barriers along route sections that use the interstate or a ramp: karts cannot leave that road. */
+  private buildBarriers() {
+    const posts: { x: number; y: number; z: number; yaw: number; len: number }[] = [];
+    for (const leg of this.track.legs) {
+      const raw = leg.points.map((p) => project(p.lat, p.lng));
+      if (raw.length < 2) continue;
+      const pts = densify(raw, 4);
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 0.2) continue;
+        const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+        let best: RoadSeg | null = null, bestD = 7 * 7;
+        for (const seg of this.segsNear(mid.x, mid.z)) {
+          if (!this.isLimitedAccess(this.data.roads[seg.roadIndex][2])) continue;
+          const q = nearestOnSegment(mid.x, mid.z, seg.ax, seg.az, seg.bx, seg.bz);
+          if (q.d2 < bestD) { bestD = q.d2; best = seg; }
+        }
+        if (!best || best.hw < 1.5) continue;
+        const tx = (b.x - a.x) / len, tz = (b.z - a.z) / len;
+        const nx = -tz, nz = tx;
+        const seg: BarrierSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, nx, nz, hw: best.hw };
+        this.barriers.push(seg);
+        const pad = best.hw + 1;
+        const minX = Math.floor((Math.min(a.x, b.x) - pad) / this.barrierCell), maxX = Math.floor((Math.max(a.x, b.x) + pad) / this.barrierCell);
+        const minZ = Math.floor((Math.min(a.z, b.z) - pad) / this.barrierCell), maxZ = Math.floor((Math.max(a.z, b.z) + pad) / this.barrierCell);
+        for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+          const key = `${gx},${gz}`;
+          let arr = this.barrierGrid.get(key);
+          if (!arr) { arr = []; this.barrierGrid.set(key, arr); }
+          arr.push(seg);
+        }
+        for (const side of [-1, 1]) {
+          const ex = mid.x + nx * best.hw * side, ez = mid.z + nz * best.hw * side;
+          posts.push({ x: ex, y: this.heightAt(ex, ez), z: ez, yaw: Math.atan2(tx, tz), len: len + 0.1 });
+        }
+      }
+    }
+    if (!posts.length) return;
+    const bodyGeo = new THREE.BoxGeometry(1, 1, 1); bodyGeo.translate(0, 0.5, 0);
+    const capGeo = new THREE.BoxGeometry(1, 1, 1); capGeo.translate(0, 0.5, 0);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xb9b5a8, roughness: 0.92 });
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xe0a92e, roughness: 0.7 });
+    const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, posts.length);
+    const caps = new THREE.InstancedMesh(capGeo, capMat, posts.length);
+    const dummy = new THREE.Object3D();
+    posts.forEach((p, i) => {
+      dummy.position.set(p.x, p.y - 0.05, p.z); dummy.rotation.set(0, p.yaw, 0); dummy.scale.set(0.42, 0.86, p.len); dummy.updateMatrix();
+      bodies.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(p.x, p.y + 0.81, p.z); dummy.scale.set(0.3, 0.12, p.len); dummy.updateMatrix();
+      caps.setMatrixAt(i, dummy.matrix);
+    });
+    bodies.castShadow = true; bodies.receiveShadow = true;
+    this.scene.add(bodies, caps);
+  }
+
+  /** Pushes a kart back inside the barrier walls on interstate and ramp sections. */
+  resolveBarriers(x: number, z: number, radius: number): BuildingHit {
+    const gx = Math.floor(x / this.barrierCell), gz = Math.floor(z / this.barrierCell);
+    let best: BuildingHit = { hit: false, nx: 0, nz: 0, depth: 0, name: '' };
+    for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
+      const arr = this.barrierGrid.get(`${ix},${iz}`);
+      if (!arr) continue;
+      for (const s of arr) {
+        const dx = s.bx - s.ax, dz = s.bz - s.az;
+        const l2 = dx * dx + dz * dz;
+        if (l2 < 1e-6) continue;
+        const t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+        if (t < -0.05 || t > 1.05) continue;
+        const u = clamp(t, 0, 1);
+        const qx = s.ax + dx * u, qz = s.az + dz * u;
+        const lat = (x - qx) * s.nx + (z - qz) * s.nz;
+        const limit = s.hw - 0.2 - radius;
+        if (limit < 0.2 || Math.abs(lat) <= limit) continue;
+        const depth = Math.abs(lat) - limit;
+        if (depth > best.depth) {
+          const inward = lat > 0 ? -1 : 1;
+          best = { hit: true, nx: s.nx * inward, nz: s.nz * inward, depth, name: 'Interstate barrier' };
+        }
+      }
+    }
+    return best;
   }
 
   setTargetPin(nextPin: number, lap: number, totalLaps: number) {

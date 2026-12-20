@@ -952,10 +952,12 @@ export class RaceSession {
       this.showToast('SPEED HUMP', 0.85, 'warn');
     }
 
-    // Building and street-object collisions (trees, lamp posts, parked cars).
+    // Building, street-object and interstate barrier collisions.
     const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.45, 0.62);
     const pHit = this.world.resolveProps(r.x, r.z, 0.62);
-    const hit = bHit.depth >= pHit.depth ? bHit : pHit;
+    const wHit = this.world.resolveBarriers(r.x, r.z, 0.62);
+    let hit = bHit.depth >= pHit.depth ? bHit : pHit;
+    if (wHit.depth > hit.depth) hit = wHit;
     if (hit.hit) {
       r.x += hit.nx * hit.depth; r.z += hit.nz * hit.depth;
       const inward = r.vx * hit.nx + r.vz * hit.nz;
@@ -1203,6 +1205,8 @@ export class RaceSession {
       r.speed += clamp(targetSpeed - r.speed, -13 * dt, accel * dt);
       const fx = Math.sin(r.heading), fz = Math.cos(r.heading);
       r.x += fx * r.speed * dt; r.z += fz * r.speed * dt;
+      const aiWall = this.world.resolveBarriers(r.x, r.z, 0.62);
+      if (aiWall.hit) { r.x += aiWall.nx * aiWall.depth; r.z += aiWall.nz * aiWall.depth; }
       r.vF = r.speed; r.vx = fx * r.speed; r.vz = fz * r.speed;
       r.legDist += r.speed * dt;
       r.y = this.world.heightAt(r.x, r.z) + 0.1;
