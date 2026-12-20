@@ -37,8 +37,8 @@ function tube(points: [number, number, number][], r: number, mat: THREE.Material
   }
 }
 
-/** Model scales to real life: about 1.9 m long, 1.35 m wide, driver head near 1.15 m. */
-export const KART_SCALE = 0.78;
+/** Small kart model: about 1.4 m long, 1.0 m wide, driver head near 0.86 m. 25% smaller than the first real-life scale. */
+export const KART_SCALE = 0.585;
 /** Rolling radius of the scaled tyres, in metres. */
 export const KART_WHEEL_R = 0.31 * KART_SCALE;
 

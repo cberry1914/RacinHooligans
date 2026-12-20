@@ -6,7 +6,7 @@ import {
   seededRandom, unproject, type Vec2,
 } from '../map/geo';
 import {
-  asphaltTexture, blobShadowTexture, cloudTexture, concreteRoadTexture, dirtTexture, facadeTexture, grassTexture,
+  asphaltTexture, blobShadowTexture, chevronTexture, cloudTexture, concreteRoadTexture, dirtTexture, facadeTexture, grassTexture,
   gravelTexture, makeTextTexture, numberTexture, parkingTexture, roofTexture, sidewalkTexture, waterTexture,
   type FacadeStyle,
 } from './textures';
@@ -117,6 +117,40 @@ class GeoBuilder {
 
 const TAU = Math.PI * 2.14;
 
+// Terrain mesh grid. The kart, roads and props use the same triangle heights as this mesh.
+const TERRAIN_SEG_X = 200;
+const TERRAIN_SEG_Z = 118;
+
+/** Wider race roads: narrow streets get extra width so small karts can turn and pass. */
+function raceRoadWidth(w: number): number {
+  const extra = w < 9 ? 1.6 : w < 12 ? 1.0 : 0;
+  return Math.min(20, w + extra);
+}
+
+/** Replaces sharp corners with short curves so the painted course line flows through turns. */
+function roundPolyline(pts: Vec2[], radius: number): Vec2[] {
+  if (pts.length < 3) return pts;
+  const out: Vec2[] = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const ax = a.x - b.x, az = a.z - b.z, cx = c.x - b.x, cz = c.z - b.z;
+    const la = Math.hypot(ax, az), lc = Math.hypot(cx, cz);
+    if (la < 1e-4 || lc < 1e-4) continue;
+    const dot = (ax * cx + az * cz) / (la * lc);
+    if (dot < -0.985) { out.push(b); continue; }
+    const d = Math.min(radius, la * 0.45, lc * 0.45);
+    const p0x = b.x + (ax / la) * d, p0z = b.z + (az / la) * d;
+    const p2x = b.x + (cx / lc) * d, p2z = b.z + (cz / lc) * d;
+    const steps = 4;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps, mt = 1 - t;
+      out.push({ x: mt * mt * p0x + 2 * mt * t * b.x + t * t * p2x, z: mt * mt * p0z + 2 * mt * t * b.z + t * t * p2z });
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
 const SURFACE_BASE: Record<string, { label: string; grip: number; speedMul: number; drag: number }> = {
   asphalt: { label: 'Pavement', grip: 1.0, speedMul: 1.0, drag: 0 },
   concrete: { label: 'Concrete', grip: 0.97, speedMul: 0.99, drag: 0.01 },
@@ -182,6 +216,7 @@ export class RaceWorld {
   private solidCount = 0;
   private carCount = 0;
   private routeSamples: Vec2[] = [];
+  private routeMats: THREE.MeshBasicMaterial[] = [];
   private minElev: number;
   private elevScale = 3;
   private tmpMat = new THREE.Matrix4();
@@ -229,11 +264,13 @@ export class RaceWorld {
     this.buildStreetlights();
     this.buildTrafficSignals();
     this.buildPins();
+    this.buildRouteLine();
     this.buildFinishGate();
   }
 
   // ---------------------------------------------------------------- elevation
-  private sampleHeight(x: number, z: number): number {
+  /** Bilinear elevation sample from the data grid, in metres. */
+  private sampleRawHeight(x: number, z: number): number {
     const b = this.data.meta.bbox;
     const ll = unproject(x, z);
     const e = this.data.elevation;
@@ -246,6 +283,29 @@ export class RaceWorld {
     const c = e.values[r1 * e.cols + c0], d = e.values[r1 * e.cols + c1];
     const raw = (a * (1 - fu) + b1 * fu) * (1 - fv) + (c * (1 - fu) + d * fu) * fv;
     return (raw - this.minElev) * this.elevScale;
+  }
+
+  /**
+   * Height of the rendered terrain surface. It follows the terrain mesh triangles exactly,
+   * so roads at a small lift stay above the grass everywhere.
+   */
+  private sampleHeight(x: number, z: number): number {
+    const x0 = this.worldCenter.x - this.terrainHalfW, z0 = this.worldCenter.z - this.terrainHalfD;
+    const gx = clamp((x - x0) / (this.terrainHalfW * 2), 0, 1) * TERRAIN_SEG_X;
+    const gz = clamp((z - z0) / (this.terrainHalfD * 2), 0, 1) * TERRAIN_SEG_Z;
+    const i0 = Math.min(TERRAIN_SEG_X - 1, Math.floor(gx)), j0 = Math.min(TERRAIN_SEG_Z - 1, Math.floor(gz));
+    const fx = gx - i0, fz = gz - j0;
+    const xa = x0 + (this.terrainHalfW * 2) * (i0 / TERRAIN_SEG_X), xb = x0 + (this.terrainHalfW * 2) * ((i0 + 1) / TERRAIN_SEG_X);
+    const za = z0 + (this.terrainHalfD * 2) * (j0 / TERRAIN_SEG_Z), zb = z0 + (this.terrainHalfD * 2) * ((j0 + 1) / TERRAIN_SEG_Z);
+    const ha = this.sampleRawHeight(xa, za), hb = this.sampleRawHeight(xb, za);
+    const hc = this.sampleRawHeight(xa, zb), hd = this.sampleRawHeight(xb, zb);
+    // The mesh quad splits on the b-c diagonal (a=(0,0), b=(1,0), c=(0,1), d=(1,1)).
+    if (fx + fz <= 1) return ha + (hb - ha) * fx + (hc - ha) * fz;
+    return hd + (hc - hd) * (1 - fx) + (hb - hd) * (1 - fz);
+  }
+
+  private roadWidth(ri: number): number {
+    return raceRoadWidth(this.data.roads[ri][3]);
   }
 
   private sampleRoute() {
@@ -351,7 +411,7 @@ export class RaceWorld {
 
   // ---------------------------------------------------------------- terrain
   private buildTerrain() {
-    const segX = 112, segZ = 66;
+    const segX = TERRAIN_SEG_X, segZ = TERRAIN_SEG_Z;
     const x0 = this.worldCenter.x - this.terrainHalfW, x1 = this.worldCenter.x + this.terrainHalfW;
     const z0 = this.worldCenter.z - this.terrainHalfD, z1 = this.worldCenter.z + this.terrainHalfD;
     const pos: number[] = [], uv: number[] = [], idx: number[] = [];
@@ -507,7 +567,7 @@ export class RaceWorld {
       this.corridor[ri] = 1;
       const surface = road[5];
       const frames = this.ribbonFrames(pts);
-      const hw = road[3] / 2;
+      const hw = this.roadWidth(ri) / 2;
       const vScale = surface === 'concrete' ? 12 : surface === 'dirt' || surface === 'gravel' ? 8 : 14;
       this.addStrip(roadBuilders[surface] || roadBuilders.asphalt, frames, pts, hw, -hw, 0.1, vScale);
 
@@ -538,7 +598,7 @@ export class RaceWorld {
       if (road[6] === 1 && hw >= 3.1 && surface === 'asphalt') {
         const isLink = road[2].endsWith('_link');
         this.addStrip(yellowB, frames, pts, isLink ? 0.09 : 0.12, isLink ? -0.09 : -0.12, 0.118, 10);
-        if (road[3] >= 9.4) {
+        if (this.roadWidth(ri) >= 9.4) {
           this.addStrip(whiteB, frames, pts, hw - 0.3, hw - 0.42, 0.118, 10);
           this.addStrip(whiteB, frames, pts, -(hw - 0.3), -(hw - 0.42), 0.118, 10);
         }
@@ -899,7 +959,7 @@ export class RaceWorld {
       // Cumulative points across the full way.
       const pts = road[10].map((p) => projectLngLat(p));
       const frames = this.ribbonFrames(pts);
-      const hw = road[3] / 2;
+      const hw = this.roadWidth(ri) / 2;
       const cum: number[] = [0];
       for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
       const total = cum[cum.length - 1];
@@ -932,7 +992,7 @@ export class RaceWorld {
         for (let k = 0; k < n; k++) {
           const s = 4 + rng() * Math.max(1, total - 8);
           const off = (rng() * 2 - 1) * hw * 0.55;
-          const len = 2.5 + rng() * 5.5, wid = Math.min(road[3] * 0.72, 1.4 + rng() * 2.8);
+          const len = 2.5 + rng() * 5.5, wid = Math.min(this.roadWidth(ri) * 0.72, 1.4 + rng() * 2.8);
           const pick = rng();
           const builder = cond.construction && pick < 0.45 ? orangePatch : pick < 0.62 ? wornPatch : darkPatch;
           addDecal(builder, s, off, len, wid);
@@ -1238,10 +1298,10 @@ export class RaceWorld {
     for (let ri = 0; ri < this.data.roads.length; ri++) {
       if (!this.corridor[ri]) continue;
       const road = this.data.roads[ri];
-      if (!road[6] || road[2] === 'motorway' || road[2] === 'motorway_link' || road[3] < 6.0) continue;
+      if (!road[6] || road[2] === 'motorway' || road[2] === 'motorway_link' || this.roadWidth(ri) < 6.0) continue;
       const pts = road[10].map((p) => projectLngLat(p));
       const frames = this.ribbonFrames(pts);
-      const hw = road[3] / 2;
+      const hw = this.roadWidth(ri) / 2;
       let cum = 0, next = 20;
       for (let i = 1; i < pts.length && lights.length < 320; i++) {
         const a = pts[i - 1], b = pts[i], len = Math.hypot(b.x - a.x, b.z - a.z);
@@ -1379,6 +1439,60 @@ export class RaceWorld {
     }
   }
 
+  /** Painted course line with flowing chevrons: shows the road the driver must take. */
+  private buildRouteLine() {
+    const legs = this.track.legs;
+    if (!legs.length) return;
+    const tex = chevronTexture();
+    const halfW = 0.55;
+    for (const leg of legs) {
+      const raw = leg.points.map((p) => project(p.lat, p.lng));
+      const dense: Vec2[] = [];
+      for (let i = 0; i < raw.length; i++) {
+        if (i === 0) { dense.push(raw[0]); continue; }
+        const a = raw[i - 1], b = raw[i];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 1e-4) continue;
+        const steps = Math.max(1, Math.ceil(len / 2.5));
+        for (let k = 1; k <= steps; k++) dense.push({ x: a.x + (b.x - a.x) * (k / steps), z: a.z + (b.z - a.z) * (k / steps) });
+      }
+      const pts = roundPolyline(dense, 4.2);
+      if (pts.length < 2) continue;
+      const b = new GeoBuilder();
+      const lift = 0.16, vScale = 5.5;
+      let dist = 0;
+      let Lx = 0, Lz = 0, Ly = 0, Rx = 0, Rz = 0, Ry = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
+        let tx = next.x - prev.x, tz = next.z - prev.z;
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl; tz /= tl;
+        const nx = -tz, nz = tx;
+        const lx = p.x + nx * halfW, lz = p.z + nz * halfW;
+        const rx = p.x - nx * halfW, rz = p.z - nz * halfW;
+        const ly = this.heightAt(lx, lz) + lift, ry = this.heightAt(rx, rz) + lift;
+        if (i > 0) {
+          const segLen = Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+          const v0 = dist / vScale, v1 = (dist + segLen) / vScale;
+          b.quad([Lx, Ly, Lz], [lx, ly, lz], [rx, ry, rz], [Rx, Ry, Rz], [[0, v0], [0, v1], [1, v1], [1, v0]], [0, 1, 0]);
+          dist += segLen;
+        }
+        Lx = lx; Lz = lz; Ly = ly; Rx = rx; Rz = rz; Ry = ry;
+      }
+      if (b.empty) continue;
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex, color: 0xffd24a, transparent: true, opacity: 0.4, depthWrite: false,
+        side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -9, polygonOffsetUnits: -9,
+      });
+      const mesh = new THREE.Mesh(b.build(), mat);
+      mesh.renderOrder = 6;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.routeMats.push(mat);
+    }
+  }
+
   private buildFinishGate() {
     if (this.pinWorld.length < 2 || this.track.legs[0].points.length < 2) return;
     const p0 = this.pinWorld[0];
@@ -1451,10 +1565,20 @@ export class RaceWorld {
       }
       v.group.visible = true;
     }
+    // Bright chevrons on the leg to the next pin; dim chevrons on the other legs.
+    const nl = this.routeMats.length;
+    const activeLeg = nl ? (nextPin - 1 + nl) % nl : -1;
+    for (let i = 0; i < nl; i++) {
+      const m = this.routeMats[i];
+      if (i === activeLeg) { m.color.setHex(0xffc93c); m.opacity = 0.95; }
+      else { m.color.setHex(0xffe2a0); m.opacity = 0.3; }
+    }
     void lap; void totalLaps;
   }
 
   animatePins(elapsed: number, nextPin: number) {
+    const routeTex = this.routeMats[0]?.map;
+    if (routeTex) routeTex.offset.y = -((elapsed * 1.7) % 1);
     const v = this.pinVisuals[nextPin];
     if (v) {
       const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);

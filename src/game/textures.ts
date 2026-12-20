@@ -336,6 +336,18 @@ export function makeTextTexture(text: string, opts: {
   return t;
 }
 
+/** Arrow chevrons for the painted course line. The arrow points along +V (forward). */
+export function chevronTexture(): THREE.CanvasTexture {
+  const [c, x] = makeCanvas(128, 128);
+  x.clearRect(0, 0, 128, 128);
+  x.strokeStyle = '#ffffff'; x.lineWidth = 22; x.lineJoin = 'miter'; x.lineCap = 'butt';
+  x.beginPath(); x.moveTo(20, 92); x.lineTo(64, 40); x.lineTo(108, 92); x.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
 export function numberTexture(n: number): THREE.CanvasTexture {
   const [c, x] = makeCanvas(128, 128);
   x.clearRect(0, 0, 128, 128);
