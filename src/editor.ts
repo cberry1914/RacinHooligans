@@ -1,10 +1,10 @@
 import type { AreaTuple, LL, MapData, Pin, RoadTuple, RouteLeg, Track } from './types';
 import { RoadGraph } from './map/graph';
 import {
-  ORIGIN, clamp, formatDistance, formatTime, project, projectLngLat, polygonArea, polygonCentroid, unproject,
+  ORIGIN, clamp, dist, formatDistance, formatTime, project, projectLngLat, polygonArea, polygonCentroid, unproject,
   type Vec2,
 } from './map/geo';
-import { GOOGLE_MAP_STYLE, googleMapsAuthFailed, onGoogleAuthFailure } from './map/google';
+import { GOOGLE_MAP_STYLE, googleMapsAuthFailed, googleMapsKey, onGoogleAuthFailure } from './map/google';
 import { analyzeReality } from './map/reality';
 import { audio } from './game/audio';
 
@@ -17,13 +17,91 @@ export interface EditorCallbacks {
 
 interface MapBackend {
   init(onPick: (lat: number, lng: number) => void): void;
-  update(pins: Pin[], legs: RouteLeg[], closingHint?: boolean): void;
+  update(pins: Pin[], legs: RouteLeg[], photos?: (PinPhoto | null)[]): void;
   zoomBy(factor: number): void;
   fit(): void;
   destroy(): void;
 }
 
 interface BBox2 { x0: number; x1: number; z0: number; z1: number; }
+
+/** Longest allowed road distance between two pins placed one after the other. */
+const MAX_PIN_GAP = 100;
+/** Size of the Street View picture that sits on each pin in the map (640x640 is the API maximum). */
+const SV_PHOTO_W = 320;
+const SV_PHOTO_H = 200;
+
+interface PinPhoto {
+  url: string;
+  state: 'loading' | 'ready' | 'error';
+}
+
+interface SvPhoto {
+  img: HTMLImageElement;
+  state: 'loading' | 'ready' | 'error';
+  subs: Set<() => void>;
+}
+
+/** One Street View picture per URL. The browser loads each pin picture once per session. */
+const svPhotoCache = new Map<string, SvPhoto>();
+
+function getSvPhoto(url: string): SvPhoto {
+  const hit = svPhotoCache.get(url);
+  if (hit) return hit;
+  const img = new Image();
+  const entry: SvPhoto = { img, state: 'loading', subs: new Set() };
+  const done = (state: 'ready' | 'error') => {
+    entry.state = state;
+    const subs = [...entry.subs];
+    entry.subs.clear();
+    subs.forEach((cb) => { try { cb(); } catch { /* ignore */ } });
+  };
+  img.onload = () => done('ready');
+  img.onerror = () => done('error');
+  svPhotoCache.set(url, entry);
+  img.src = url;
+  return entry;
+}
+
+/** Compass bearing in degrees (0 = north) from one point to another. */
+function bearingDeg(from: LL, to: LL): number {
+  const p1 = (from.lat * Math.PI) / 180, p2 = (to.lat * Math.PI) / 180;
+  const dl = ((to.lng - from.lng) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** Heading of travel along a leg, taken about 18 m past its first point. */
+function legHeading(leg: RouteLeg | undefined): number | null {
+  if (!leg || leg.points.length < 2) return null;
+  const a = leg.points[0];
+  let acc = 0;
+  let target = leg.points[leg.points.length - 1];
+  for (let k = 1; k < leg.points.length; k++) {
+    acc += dist(leg.points[k - 1], leg.points[k]);
+    if (acc >= 18 || k === leg.points.length - 1) { target = leg.points[k]; break; }
+  }
+  if (Math.abs(target.lat - a.lat) + Math.abs(target.lng - a.lng) < 1e-7) return null;
+  return bearingDeg(a, target);
+}
+
+/** Google Street View Static API picture URL for a pin, looking along the route. */
+function streetViewPhotoUrl(pin: LL, heading: number): string | null {
+  const key = googleMapsKey();
+  if (!key) return null;
+  const params = new URLSearchParams({
+    size: `${SV_PHOTO_W}x${SV_PHOTO_H}`,
+    location: `${pin.lat.toFixed(6)},${pin.lng.toFixed(6)}`,
+    heading: String(Math.round(heading)),
+    pitch: '0',
+    fov: '75',
+    source: 'outdoor',
+    return_error_code: 'true',
+    key,
+  });
+  return `https://maps.googleapis.com/maps/api/streetview?${params.toString()}`;
+}
 
 const AREA_FILL: Record<string, string> = {
   water: '#153b4d', parking: '#232e2c', event: '#193829', park: '#173223', recreation: '#193728',
@@ -65,6 +143,7 @@ class CanvasMapBackend implements MapBackend {
   private legs: RouteLeg[][] = [];
   private legWorld: Vec2[][] = [];
   private pinWorld: Vec2[] = [];
+  private photos: (PinPhoto | null)[] = [];
   private zone: BBox2;
   private zoneW: number;
   private zoneH: number;
@@ -163,9 +242,10 @@ class CanvasMapBackend implements MapBackend {
 
   init(onPick: (lat: number, lng: number) => void): void { this.onPick = onPick; }
 
-  update(pins: Pin[], legs: RouteLeg[]): void {
+  update(pins: Pin[], legs: RouteLeg[], photos: (PinPhoto | null)[] = []): void {
     this.pins = pins.map((p) => ({ ...p }));
     this.pinWorld = pins.map((p) => project(p.lat, p.lng));
+    this.photos = photos;
     this.legs = [];
     this.legWorld = [];
     for (let i = 0; i < pins.length; i++) {
@@ -520,6 +600,43 @@ class CanvasMapBackend implements MapBackend {
       }
     }
 
+    // Street View pictures on each pin, drawn on top of the route.
+    if (scale >= 0.26) {
+      for (let i = 0; i < this.photos.length; i++) {
+        const photo = this.photos[i];
+        const p = this.pinWorld[i];
+        if (!photo || !p) continue;
+        const px = this.sx(p.x), py = this.sy(p.z);
+        const bw = 68, bh = 43, bx = px - bw / 2, by = py - 22 - bh;
+        if (bx > w + 10 || bx + bw < -10 || by > h + 10 || by + bh + 8 < -10) continue;
+        const sv = getSvPhoto(photo.url);
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+        ctx.fillStyle = '#101c17';
+        ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 6); ctx.fill();
+        ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+        if (sv.state === 'ready' && sv.img.naturalWidth > 0) {
+          ctx.save();
+          ctx.beginPath(); ctx.roundRect(bx + 1.5, by + 1.5, bw - 3, bh - 3, 5); ctx.clip();
+          const ia = sv.img.naturalWidth / Math.max(1, sv.img.naturalHeight), ba = (bw - 3) / (bh - 3);
+          let dw = bw - 3, dh = bh - 3;
+          if (ia > ba) dw = dh * ia; else dh = dw / ia;
+          ctx.drawImage(sv.img, bx + 1.5 + (bw - 3 - dw) / 2, by + 1.5 + (bh - 3 - dh) / 2, dw, dh);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = 'rgba(200,220,210,0.55)'; ctx.font = '700 8px Inter, Arial, sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(sv.state === 'error' ? 'NO PHOTO' : 'STREET VIEW…', px, by + bh / 2);
+        }
+        ctx.beginPath(); ctx.roundRect(bx + 0.8, by + 0.8, bw - 1.6, bh - 1.6, 5.4);
+        ctx.lineWidth = 1.6; ctx.strokeStyle = i === 0 ? 'rgba(77,242,138,0.9)' : 'rgba(242,193,78,0.9)'; ctx.stroke();
+        // Pointer down to the pin.
+        ctx.beginPath(); ctx.moveTo(px - 5, by + bh - 0.5); ctx.lineTo(px + 5, by + bh - 0.5); ctx.lineTo(px, by + bh + 5.5); ctx.closePath();
+        ctx.fillStyle = i === 0 ? 'rgba(77,242,138,0.9)' : 'rgba(242,193,78,0.9)'; ctx.fill();
+        ctx.restore();
+      }
+    }
+
     // Pins.
     for (let i = 0; i < this.pinWorld.length; i++) {
       const p = this.pinWorld[i], px = this.sx(p.x), py = this.sy(p.z);
@@ -606,7 +723,7 @@ class GoogleMapBackend implements MapBackend {
     this.map.fitBounds(bounds, 28);
   }
 
-  update(pins: Pin[], legs: RouteLeg[]): void {
+  update(pins: Pin[], legs: RouteLeg[], photos: (PinPhoto | null)[] = []): void {
     this.pins = pins; this.legs = legs;
     if (!this.map) return;
     const g = (window as unknown as { google: any }).google;
@@ -625,6 +742,17 @@ class GoogleMapBackend implements MapBackend {
       });
       this.polylines.push(line);
     }
+    // Street View picture on each pin, floating just above the pin marker.
+    photos.forEach((photo, i) => {
+      const pin = pins[i];
+      if (!photo || photo.state !== 'ready' || !pin) return;
+      const marker = new g.maps.Marker({
+        position: { lat: pin.lat, lng: pin.lng }, map: this.map, zIndex: 5, clickable: false,
+        icon: { url: photo.url, scaledSize: new g.maps.Size(68, 43), anchor: new g.maps.Point(34, 65) },
+        title: `Street View at pin ${i === 0 ? 'S' : i + 1}`,
+      });
+      this.markers.push(marker);
+    });
     pins.forEach((pin, i) => {
       const start = i === 0;
       const marker = new g.maps.Marker({
@@ -692,6 +820,9 @@ export class TrackEditorScreen {
   private svToken = 0;
   private googleOk = false;
   private googleWatch: { timer: number; observer: MutationObserver | null; unsub: () => void } | null = null;
+  private compareIndex: number | null = null;
+  private photos: (PinPhoto | null)[] = [];
+  private photoSubs = new Set<string>();
 
   constructor(container: HTMLElement, data: MapData, graph: RoadGraph, editing: Track | null, cbs: EditorCallbacks) {
     this.container = container; this.data = data; this.graph = graph; this.editing = editing; this.cbs = cbs;
@@ -731,7 +862,7 @@ export class TrackEditorScreen {
           <div class="editor-panel-head">
             <p class="eyebrow">TRACK LAB · 33610</p>
             <h2>${existing ? 'Edit route' : 'Draw a circuit'}</h2>
-            <p>Drop 3 to 20 pins on real roads. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line. The real-life match panel compares your route with the real 33610 map.</p>
+            <p>Drop 3 to 20 pins on real roads. Each new pin must sit within <b>100 m</b> of the pin before it, measured along the road. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line. Pins show a Street View picture on the map; press <b>Compare</b> on a pin to look around that spot.</p>
           </div>
           <label class="field-label" for="ed-name">TRACK NAME</label>
           <input id="ed-name" class="text-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. Orient Avenue Shuffle" value="${esc(this.name)}" />
@@ -742,8 +873,10 @@ export class TrackEditorScreen {
           </div>
           <div class="editor-osm" id="ed-osm"></div>
           <div class="editor-sv">
-            <span class="field-label">STREET VIEW AT LAST PIN</span>
+            <span class="field-label">STREET VIEW · COMPARE WITH THE REAL STREET</span>
+            <div class="editor-sv-what" id="ed-sv-what"></div>
             <div class="editor-sv-pano" id="ed-sv"><div class="sv-loading small">Drop a pin to load Street View for that spot.</div></div>
+            <p class="editor-sv-note" id="ed-sv-note"></p>
           </div>
           <div class="laps-row">
             <span class="field-label">RACE LAPS</span>
@@ -778,7 +911,7 @@ export class TrackEditorScreen {
       console.warn('Google map failed, using built-in map:', err);
     }
     this.backend.init((lat, lng) => this.addPin(lat, lng));
-    this.backend.update(this.pins, this.legs);
+    this.syncPhotos();
     if (this.pins.length >= 2) this.backend.fit();
     if (google) this.watchGoogleFailure(mapEl);
 
@@ -800,9 +933,9 @@ export class TrackEditorScreen {
     this.q('#ed-undo').addEventListener('click', () => { this.removePin(this.pins.length - 1); });
     this.q('#ed-clear').addEventListener('click', () => {
       if (!this.pins.length) return;
-      this.pins = []; this.legs = []; this.length = 0;
+      this.pins = []; this.legs = []; this.length = 0; this.compareIndex = null;
       audio.sfx('click');
-      this.backend.update(this.pins, this.legs);
+      this.syncPhotos();
       this.backend.fit();
       this.refresh();
       this.updateStreetView();
@@ -869,7 +1002,7 @@ export class TrackEditorScreen {
     el.innerHTML = '';
     this.backend = new CanvasMapBackend(el, this.data, this.graph, this.cbs);
     this.backend.init((lat, lng) => this.addPin(lat, lng));
-    this.backend.update(this.pins, this.legs);
+    this.syncPhotos();
     if (this.pins.length >= 2) this.backend.fit();
     const pill = this.root?.querySelector('.map-source-pill');
     if (pill) {
@@ -937,14 +1070,18 @@ export class TrackEditorScreen {
       <p class="real-streets"><span>STREETS</span> ${streetText}</p>`;
   }
 
-  /** Google Street View at the last pin: confirms the real street look before saving. */
+  /** Street View compare panel: shows the pin picked with Compare, or the newest pin. */
   private updateStreetView() {
     const el = this.root?.querySelector('#ed-sv') as HTMLElement | null;
+    const what = this.root?.querySelector('#ed-sv-what') as HTMLElement | null;
     if (!el) return;
     const token = ++this.svToken;
-    const pin = this.pins[this.pins.length - 1];
+    const idx = this.compareIndex != null && this.pins[this.compareIndex] ? this.compareIndex : this.pins.length - 1;
+    const pin = idx >= 0 ? this.pins[idx] : undefined;
+    if (what) what.textContent = pin ? `Pin ${idx === 0 ? 'S' : idx + 1} · ${pin.road || 'Snapped road'} · ${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}` : '';
+    this.updatePhotoNote();
     if (!this.cbs.googleReady) {
-      el.innerHTML = '<div class="sv-loading small"><b>Street View needs a key.</b><span>Add <code>VITE_GOOGLE_MAPS_API_KEY</code> to .env to scan Street View images at each pin.</span></div>';
+      el.innerHTML = '<div class="sv-loading small"><b>Street View needs a key.</b><span>Add <code>VITE_GOOGLE_MAPS_API_KEY</code> to .env to compare each pin with Street View.</span></div>';
       return;
     }
     if (!this.googleOk) {
@@ -952,19 +1089,73 @@ export class TrackEditorScreen {
       return;
     }
     if (!pin) {
-      el.innerHTML = '<div class="sv-loading small">Drop a pin to load Street View for that spot.</div>';
+      el.innerHTML = '<div class="sv-loading small">Drop a pin, then press Compare on a pin to look around that spot.</div>';
       return;
     }
     el.innerHTML = '<div class="sv-loading small">Finding the nearest Street View panorama…</div>';
-    void this.loadStreetView(pin, el, token);
+    void this.loadStreetView(pin, idx, el, token);
   }
 
-  private async loadStreetView(pin: Pin, el: HTMLElement, token: number) {
+  /** Note under the compare panel: how many pin pictures are on the map, or why some failed. */
+  private updatePhotoNote() {
+    const note = this.root?.querySelector('#ed-sv-note') as HTMLElement | null;
+    if (!note) return;
+    if (!this.cbs.googleReady || !this.googleOk) { note.textContent = ''; note.className = 'editor-sv-note'; return; }
+    const total = this.photos.filter((p) => p).length;
+    const ready = this.photos.filter((p) => p?.state === 'ready').length;
+    const failed = this.photos.filter((p) => p?.state === 'error').length;
+    if (failed > 0) {
+      note.className = 'editor-sv-note bad';
+      note.textContent = `${failed} of ${total} Street View picture${total > 1 ? 's' : ''} did not load. The pin may have no Street View coverage, or the Street View Static API is not enabled for your key.`;
+    } else {
+      note.className = 'editor-sv-note';
+      note.textContent = total ? `Street View pictures on the map: ${ready} of ${total} loaded. Each pin loads one picture once.` : '';
+    }
+  }
+
+  /** Loads one Street View picture per pin and sends it to the map as a photo overlay on the track. */
+  private syncPhotos(): void {
+    const n = this.pins.length;
+    const next: (PinPhoto | null)[] = new Array(n).fill(null);
+    if (this.googleOk) {
+      for (let i = 0; i < n; i++) {
+        const url = streetViewPhotoUrl(this.pins[i], legHeading(this.legs[i]) ?? 0);
+        if (!url) continue;
+        const sv = getSvPhoto(url);
+        next[i] = { url, state: sv.state };
+        if (!this.photoSubs.has(url)) {
+          this.photoSubs.add(url);
+          sv.subs.add(() => this.onPhotoSettled());
+        }
+      }
+    }
+    this.photos = next;
+    this.backend?.update(this.pins, this.legs, this.photos);
+    this.updatePhotoNote();
+  }
+
+  private onPhotoSettled(): void {
+    if (this.destroyed) return;
+    this.syncPhotos();
+  }
+
+  private comparePin(index: number) {
+    if (index < 0 || index >= this.pins.length) return;
+    this.compareIndex = index;
+    audio.sfx('click');
+    this.refresh();
+    this.updateStreetView();
+    const sv = this.root?.querySelector('.editor-sv') as HTMLElement | null;
+    sv?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  private async loadStreetView(pin: Pin, idx: number, el: HTMLElement, token: number) {
     const w = window as unknown as { google?: { maps: { importLibrary: (n: string) => Promise<any> } } };
     if (!w.google?.maps) return;
     try {
       const lib = await w.google.maps.importLibrary('streetView');
       if (token !== this.svToken || this.destroyed) return;
+      const heading = legHeading(this.legs[idx]) ?? 0;
       const service = new lib.StreetViewService();
       service.getPanorama({ location: { lat: pin.lat, lng: pin.lng }, radius: 90, source: lib.StreetViewSource?.OUTDOOR ?? undefined }, (result: any, status: string) => {
         if (token !== this.svToken || this.destroyed) return;
@@ -974,7 +1165,7 @@ export class TrackEditorScreen {
         }
         el.innerHTML = '';
         new lib.StreetViewPanorama(el, {
-          position: result.location.latLng, pov: { heading: 20, pitch: 0 }, zoom: 1, visible: true,
+          position: result.location.latLng, pov: { heading, pitch: 0 }, zoom: 1, visible: true,
           addressControl: false, fullscreenControl: false, motionTracking: false, linksControl: true, panControl: true, enableCloseButton: false,
         });
       });
@@ -999,6 +1190,16 @@ export class TrackEditorScreen {
         this.setMsg(`Too close to pin ${i === 0 ? 'S' : i + 1}. Leave at least 24 m between pins.`, 'error'); return;
       }
     }
+    // Keep the track tight: each new pin must follow the pin before it within 100 m of road.
+    if (this.pins.length >= 1) {
+      const prevIdx = this.pins.length - 1;
+      const leg = this.graph.routeLeg(this.pins[prevIdx], p);
+      if (!leg) { this.setMsg('No drivable route connects this pin to the pin before it. Try another road.', 'error'); return; }
+      if (leg.distance > MAX_PIN_GAP + 0.5) {
+        this.setMsg(`Pins can be at most ${MAX_PIN_GAP} m apart. This spot is ${formatDistance(leg.distance)} along the road from pin ${prevIdx === 0 ? 'S' : prevIdx + 1}. Click closer to that pin.`, 'error');
+        return;
+      }
+    }
     const tentative = [...this.pins, p];
     if (tentative.length === 2) {
       const built = this.graph.buildLegs(tentative);
@@ -1011,13 +1212,14 @@ export class TrackEditorScreen {
     } else {
       this.pins = tentative; this.legs = [];
     }
+    this.compareIndex = this.pins.length - 1;
     audio.sfx('select');
-    this.backend.update(this.pins, this.legs);
+    this.syncPhotos();
     this.refresh();
     this.updateStreetView();
     const label = this.pins.length === 1 ? 'Start pin placed' : `Pin ${this.pins.length} placed on ${p.road || 'the road'}`;
-    if (this.pins.length === 1) this.setMsg(`${label}. Add at least two more pins to make a lap.`, 'info');
-    else if (this.pins.length === 2) this.setMsg(`${label}. Add one more pin (3 minimum).`, 'info');
+    if (this.pins.length === 1) this.setMsg(`${label}. Each new pin must be within ${MAX_PIN_GAP} m of the pin before it.`, 'info');
+    else if (this.pins.length === 2) this.setMsg(`${label}. Add one more pin (3 minimum), within ${MAX_PIN_GAP} m of pin 2.`, 'info');
     else if (!this.name.trim()) this.setMsg(`${label}. Name the track and save when ready.`, 'info');
     else this.setMsg(`${label}.`, 'info');
   }
@@ -1025,12 +1227,16 @@ export class TrackEditorScreen {
   private removePin(index: number) {
     if (index < 0 || index >= this.pins.length) return;
     this.pins.splice(index, 1);
+    if (this.compareIndex != null) {
+      if (this.compareIndex === index) this.compareIndex = null;
+      else if (this.compareIndex > index) this.compareIndex--;
+    }
     if (this.pins.length >= 2) {
       const built = this.graph.buildLegs(this.pins);
       this.legs = built?.legs || []; this.length = built?.length || 0;
     } else { this.legs = []; this.length = 0; }
     audio.sfx('click');
-    this.backend.update(this.pins, this.legs);
+    this.syncPhotos();
     this.refresh();
     this.updateStreetView();
     this.setMsg(index === 0 && this.pins.length > 0 ? 'Start pin removed. The next pin is now the start.' : 'Pin removed.', 'info');
@@ -1082,13 +1288,18 @@ export class TrackEditorScreen {
     if (!n) {
       list.innerHTML = `<div class="pin-empty"><span>◎</span><p>No pins yet. Click any road inside the green zone to place the start.</p></div>`;
     } else {
-      list.innerHTML = this.pins.map((p, i) => `
-        <div class="pin-row">
+      list.innerHTML = this.pins.map((p, i) => {
+        const active = this.compareIndex === i;
+        return `
+        <div class="pin-row${active ? ' on' : ''}">
           <span class="pin-badge ${i === 0 ? 'start' : ''}">${i === 0 ? 'S' : i + 1}</span>
           <div class="pin-text"><b>${i === 0 ? 'Start / finish' : `Pin ${i + 1}`}</b><span>${esc(p.road || 'Snapped road')} · ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}</span></div>
+          <button type="button" class="pin-compare${active ? ' on' : ''}" data-compare="${i}" aria-pressed="${active}" title="Compare this pin with Street View">Compare</button>
           <button type="button" class="pin-remove" data-remove="${i}" aria-label="Remove pin ${i === 0 ? 'start' : i + 1}" title="Remove pin">×</button>
-        </div>`).join('');
+        </div>`;
+      }).join('');
       list.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((btn) => btn.addEventListener('click', () => this.removePin(Number(btn.dataset.remove))));
+      list.querySelectorAll<HTMLButtonElement>('[data-compare]').forEach((btn) => btn.addEventListener('click', () => this.comparePin(Number(btn.dataset.compare))));
     }
     this.refreshReality();
     const save = this.q<HTMLButtonElement>('#ed-save');
@@ -1096,8 +1307,8 @@ export class TrackEditorScreen {
     this.q<HTMLButtonElement>('#ed-undo').disabled = n === 0;
     this.q<HTMLButtonElement>('#ed-clear').disabled = n === 0;
     save.textContent = this.editing ? 'Save changes' : 'Save track';
-    // Keep the list scrolled to the newest pin.
-    if (n) list.scrollTop = list.scrollHeight;
+    // Keep the list scrolled to the newest pin, unless an older pin is selected with Compare.
+    if (n && (this.compareIndex == null || this.compareIndex === n - 1)) list.scrollTop = list.scrollHeight;
   }
 }
 

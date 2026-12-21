@@ -24,11 +24,13 @@ The demo works fully without a Google Maps key. It uses a bundled 33610 basemap 
 
 To turn on the Google Maps basemap and Street View:
 
-1. Create a key in Google Cloud with **Maps JavaScript API** and **Street View** enabled (billing must be active).
+1. Create a key in Google Cloud with **Maps JavaScript API**, **Street View** and **Street View Static API** enabled (billing must be active).
 2. Copy `.env.example` to `.env` and set `VITE_GOOGLE_MAPS_API_KEY`.
 3. Restart `npm run dev`.
 
 HTTP referrer restrictions on the key should allow your dev or preview origin. If the key fails to load, the app falls back to the bundled map and shows the reason under **Settings → About 33610**.
+
+In Track Lab, each pin gets one Street View picture on the map, taken from the pin and looking along the route. The **Compare** button on a pin opens the interactive Street View panorama at that pin. Street View Static pictures cost about $7 per 1,000 requests, with 10,000 free per month (Google pricing, Dec 2026). One 20-pin track uses 20 requests, and the browser loads each pin picture only once. Interactive panoramas are billed as Dynamic Street View, about $14 per 1,000 loads, with 5,000 free per month.
 
 ## Optional: Google Places for building names and uses
 
@@ -65,7 +67,7 @@ Settings has separate tabs for **Controls**, **Audio** and **About 33610**. Musi
 - **Drive** starts at the home screen. Pick a racer, then pick a saved track. Track creation lives only in **Track Lab**, never inside a race.
 - **Racers** have different speed, acceleration, handling, weight and off-road stats. Each drives a simple black stick-figure driver.
 - **Tracks** shows built-in circuits plus your saved custom tracks. Rate a track from 1 to 5 stars and save it as a favorite. Best laps and race records are kept in this browser.
-- **Track Lab** lets you click roads inside the green 33610 zone to drop 3 to 20 pins. Pin 1 is the start/finish; visit every pin in order to complete a lap. Pins are checkpoints, not walls, so you can cut through parking lots and side roads. Find a shortcut that beats the standard pace and you earn a mini-boost at the pin.
+- **Track Lab** lets you click roads inside the green 33610 zone to drop 3 to 20 pins. Each new pin must sit within 100 m of the pin before it, measured along the road, so the track stays tight. Pin 1 is the start/finish; visit every pin in order to complete a lap. Pins are checkpoints, not walls, so you can cut through parking lots and side roads. Find a shortcut that beats the standard pace and you earn a mini-boost at the pin. With a Google key, each pin shows a Street View picture on the map, and **Compare** opens Street View at that pin.
 
 ## Real data vs. game systems
 
@@ -82,7 +84,7 @@ Bundled map data lives in `public/data/tampa33610.json` and covers roughly `-82.
 npm run data
 ```
 
-The script caches its OSM XML, elevation responses and Overpass street-object responses under `scripts/.cache/`. Street objects come from the Overpass API; if the download fails, the script keeps the generated trees and lamps. Google Street View is not used at build time: the live Street View panel needs a Google Maps key (see above).
+The script caches its OSM XML, elevation responses and Overpass street-object responses under `scripts/.cache/`. Street objects come from the Overpass API; if the download fails, the script keeps the generated trees and lamps. Google Street View is not used at build time: the live Street View compare panel and pin pictures load in Track Lab and need a Google Maps key (see above).
 
 ## Project layout
 
