@@ -3,11 +3,17 @@ import { clamp, dist, formatDistance, project } from './geo';
 
 interface AdjEdge { to: number; w: number; road: number; }
 
-interface SnapResult {
+export interface SnapResult {
   pin: Pin;
   rawDistance: number;
   nodeId: number;
   road: string;
+  roadIdx: number;
+  segIdx: number;
+  aNode: number;
+  bNode: number;
+  aLL: LL;
+  bLL: LL;
 }
 
 /** Weight factors for choosing the standard route. Lower = more preferred. */
@@ -16,6 +22,11 @@ const ROUTE_BIAS: Record<string, number> = {
   primary_link: 0.95, secondary_link: 0.95, tertiary_link: 0.95, trunk_link: 0.9, motorway_link: 0.9,
   unclassified: 1.0, residential: 1.0, living_street: 1.05, road: 1.0, service: 1.2, track: 1.1,
 };
+
+const LON_M = 98280;  // metres per degree longitude at this latitude
+const LAT_M = 111320; // metres per degree latitude
+/** Join separate OSM road pieces that end within this many metres of each other. */
+const CONNECT_GAP = 25;
 
 class MinHeap {
   private ids: number[] = [];
@@ -60,6 +71,7 @@ export class RoadGraph {
   private nodeKey = new Map<string, number>();
   private adj: AdjEdge[][] = [];
   private roadClass: string[] = [];
+  private roadNodes: number[][] = [];
   private routeCache = new Map<string, RouteLeg | null>();
 
   constructor(data: MapData) {
@@ -67,9 +79,11 @@ export class RoadGraph {
     for (let ri = 0; ri < data.roads.length; ri++) {
       const road = data.roads[ri];
       this.roadClass[ri] = road[2];
+      const nodes: number[] = [];
       let prev = -1;
       for (const pt of road[10]) {
         const id = this.ensureNode(pt[1], pt[0]);
+        nodes.push(id);
         if (prev >= 0 && prev !== id) {
           const a = this.nodeLL[prev], b = this.nodeLL[id];
           const d = dist(a, b);
@@ -82,6 +96,127 @@ export class RoadGraph {
         }
         prev = id;
       }
+      this.roadNodes.push(nodes);
+    }
+    this.connectPieces();
+  }
+
+  /**
+   * Some OSM roads end a few metres from another road without a shared point.
+   * Join each pair of nearby road pieces once so every street inside the zone can be reached.
+   */
+  private connectPieces() {
+    const n = this.nodeLL.length;
+    // Extra slots hold link points added below for cut-off streets.
+    const parent = new Int32Array(n + 64);
+    for (let i = 0; i < parent.length; i++) parent[i] = i;
+    const find = (x: number): number => {
+      while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+      return x;
+    };
+    for (let i = 0; i < n; i++) {
+      for (const e of this.adj[i]) {
+        const a = find(i), b = find(e.to);
+        if (a !== b) parent[a] = b;
+      }
+    }
+    const cell = CONNECT_GAP;
+    const grid = new Map<string, number[]>();
+    for (let i = 0; i < n; i++) {
+      const p = this.nodeLL[i];
+      const k = `${Math.floor((p.lng * LON_M) / cell)},${Math.floor((p.lat * LAT_M) / cell)}`;
+      const arr = grid.get(k);
+      if (arr) arr.push(i); else grid.set(k, [i]);
+    }
+    const pairs: { d: number; a: number; b: number }[] = [];
+    for (let i = 0; i < n; i++) {
+      const p = this.nodeLL[i];
+      const gx = Math.floor((p.lng * LON_M) / cell), gy = Math.floor((p.lat * LAT_M) / cell);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const arr = grid.get(`${gx + dx},${gy + dy}`);
+          if (!arr) continue;
+          for (const j of arr) {
+            if (j <= i) continue;
+            const q = this.nodeLL[j];
+            const d = Math.hypot((p.lng - q.lng) * LON_M, (p.lat - q.lat) * LAT_M);
+            if (d <= CONNECT_GAP) pairs.push({ d, a: i, b: j });
+          }
+        }
+      }
+    }
+    pairs.sort((x, y) => x.d - y.d);
+    for (const pr of pairs) {
+      const ra = find(pr.a), rb = find(pr.b);
+      if (ra === rb) continue;
+      parent[ra] = rb;
+      // Make the hop expensive so the standard route only uses it to reach a cut-off street.
+      const w = pr.d * 8 + 400;
+      this.adj[pr.a].push({ to: pr.b, w, road: -1 });
+      this.adj[pr.b].push({ to: pr.a, w, road: -1 });
+    }
+
+    // Any street piece that is still cut off (for example a road that OSM leaves 80 m away
+    // from the next street) gets one link to the nearest road point, so pins there still work.
+    const ISOLATED_GAP = 150;
+    const nodes = this.nodeLL;
+    for (let guard = 0; guard < 16; guard++) {
+      const mainRoot = find(0);
+      const sizes = new Map<number, number>();
+      for (let i = 0; i < n; i++) { const r = find(i); sizes.set(r, (sizes.get(r) || 0) + 1); }
+      const small: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const r = find(i);
+        if (r !== mainRoot && (sizes.get(r) || 0) <= 300) small.push(i);
+      }
+      if (!small.length) break;
+      let best: { d: number; u: number; ri: number; k: number } | null = null;
+      for (const i of small) {
+        const p = nodes[i];
+        const px = p.lng * LON_M, pz = p.lat * LAT_M;
+        const root = find(i);
+        for (let ri = 0; ri < this.data.roads.length; ri++) {
+          const rnodes = this.roadNodes[ri];
+          if (!rnodes.length || find(rnodes[0]) === root) continue;
+          const pts = this.data.roads[ri][10];
+          for (let k = 0; k < pts.length - 1; k++) {
+            const ax = pts[k][0] * LON_M, az = pts[k][1] * LAT_M;
+            const bx = pts[k + 1][0] * LON_M, bz = pts[k + 1][1] * LAT_M;
+            const dx = bx - ax, dz = bz - az;
+            const l2 = dx * dx + dz * dz;
+            let t = l2 > 1e-9 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            const d = Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+            if (d <= ISOLATED_GAP && (!best || d < best.d)) best = { d, u: i, ri, k };
+          }
+        }
+      }
+      if (!best) break;
+      const { u, ri, k } = best;
+      const pts = this.data.roads[ri][10];
+      const ax = pts[k][0] * LON_M, az = pts[k][1] * LAT_M;
+      const dx = (pts[k + 1][0] - pts[k][0]) * LON_M, dz = (pts[k + 1][1] - pts[k][1]) * LAT_M;
+      const p = nodes[u];
+      const px = p.lng * LON_M, pz = p.lat * LAT_M;
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 1e-9 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const wLL: LL = { lat: (az + dz * t) / LAT_M, lng: (ax + dx * t) / LON_M };
+      const wId = this.nodeLL.length;
+      this.nodeLL.push(wLL);
+      this.adj.push([]);
+      const pNode = this.roadNodes[ri][k], qNode = this.roadNodes[ri][k + 1];
+      const bias = ROUTE_BIAS[this.roadClass[ri]] ?? 1;
+      const addEdge = (aId: number, bId: number, w: number, road: number) => {
+        this.adj[aId].push({ to: bId, w, road });
+        this.adj[bId].push({ to: aId, w, road });
+      };
+      if (pNode !== qNode) {
+        addEdge(wId, pNode, dist(wLL, this.nodeLL[pNode]) / bias, ri);
+        addEdge(wId, qNode, dist(wLL, this.nodeLL[qNode]) / bias, ri);
+      }
+      addEdge(wId, u, best.d * 8 + 400, -1);
+      parent[find(u)] = find(pNode);
     }
   }
 
@@ -99,28 +234,41 @@ export class RoadGraph {
 
   get nodeCount(): number { return this.nodeLL.length; }
 
-  /** Snap a dropped pin to the nearest road vertex. */
+  /** Snap a dropped pin to the nearest point on a mapped road. */
   snap(lat: number, lng: number, maxMeters = 120): SnapResult | null {
-    let best = -1, bestD = Infinity;
-    for (let i = 0; i < this.nodeLL.length; i++) {
-      const n = this.nodeLL[i];
-      const dx = (n.lng - lng) * 98280; // metres per degree longitude at this latitude
-      const dy = (n.lat - lat) * 111320;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD) { bestD = d2; best = i; }
+    const roads = this.data.roads;
+    let bestD2 = Infinity;
+    let best: SnapResult | null = null;
+    for (let ri = 0; ri < roads.length; ri++) {
+      const road = roads[ri];
+      const pts = road[10];
+      const nodes = this.roadNodes[ri];
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k], b = pts[k + 1];
+        const ax = (a[0] - lng) * LON_M, az = (a[1] - lat) * LAT_M;
+        const dx = (b[0] - a[0]) * LON_M, dz = (b[1] - a[1]) * LAT_M;
+        const l2 = dx * dx + dz * dz;
+        let t = l2 > 1e-9 ? -(ax * dx + az * dz) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = ax + dx * t, pz = az + dz * t;
+        const d2 = px * px + pz * pz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          const name = road[1] || this.roadLabel(ri);
+          best = {
+            pin: { lat: lat + pz / LAT_M, lng: lng + px / LON_M, road: name },
+            rawDistance: Math.sqrt(d2),
+            nodeId: nodes[k],
+            road: name,
+            roadIdx: ri, segIdx: k,
+            aNode: nodes[k], bNode: nodes[k + 1],
+            aLL: { lat: a[1], lng: a[0] }, bLL: { lat: b[1], lng: b[0] },
+          };
+        }
+      }
     }
-    if (best < 0) return null;
-    const rawDistance = Math.sqrt(bestD);
-    if (rawDistance > maxMeters) return null;
-    const node = this.nodeLL[best];
-    const edge = this.adj[best][0];
-    const road = edge ? this.data.roads[edge.road][1] || this.roadLabel(edge.road) : '';
-    return {
-      pin: { lat: node.lat, lng: node.lng, road },
-      rawDistance,
-      nodeId: best,
-      road,
-    };
+    if (!best || best.rawDistance > maxMeters) return null;
+    return best;
   }
 
   private roadLabel(ri: number): string {
@@ -134,28 +282,44 @@ export class RoadGraph {
     const a = this.snap(from.lat, from.lng, 140);
     const b = this.snap(to.lat, to.lng, 140);
     if (!a || !b) return null;
-    return this.routeNodes(a.nodeId, b.nodeId);
+    return this.routeBetween(a, b);
   }
 
-  private routeNodes(start: number, goal: number): RouteLeg | null {
-    if (start === goal) return { points: [this.nodeLL[start]], distance: 0 };
-    const cacheKey = `${start}>${goal}`;
-    const cached = this.routeCache.get(cacheKey);
+  private routeBetween(a: SnapResult, b: SnapResult): RouteLeg | null {
+    const key = `${a.roadIdx}:${a.segIdx}:${a.pin.lat.toFixed(6)},${a.pin.lng.toFixed(6)}>${b.roadIdx}:${b.segIdx}:${b.pin.lat.toFixed(6)},${b.pin.lng.toFixed(6)}`;
+    const cached = this.routeCache.get(key);
     if (cached !== undefined) return cached;
+
+    // Both pins on the same piece of road: the route is that piece.
+    if (a.roadIdx === b.roadIdx && a.segIdx === b.segIdx) {
+      const d = dist(a.pin, b.pin);
+      const leg: RouteLeg = d < 0.05 ? { points: [a.pin], distance: 0 } : { points: [a.pin, b.pin], distance: d };
+      this.routeCache.set(key, leg);
+      return leg;
+    }
+
     const n = this.nodeLL.length;
     const costs = new Float64Array(n).fill(Infinity);
     const prev = new Int32Array(n).fill(-1);
     const prevRoad = new Int32Array(n).fill(-1);
     const done = new Uint8Array(n);
     const heap = new MinHeap();
-    costs[start] = 0;
-    heap.push(start, 0);
+    const biasA = ROUTE_BIAS[this.roadClass[a.roadIdx]] ?? 1;
+    for (const node of [a.aNode, a.bNode]) {
+      const c = dist(this.nodeLL[node], a.pin) / biasA;
+      if (c < costs[node]) { costs[node] = c; prev[node] = -2; heap.push(node, c); }
+    }
+    let goalA = false, goalB = false;
     while (heap.size) {
       const cur = heap.pop()!;
       const u = cur.id;
       if (done[u]) continue;
       done[u] = 1;
-      if (u === goal) break;
+      if (u === b.aNode || u === b.bNode) {
+        if (u === b.aNode) goalA = true;
+        if (u === b.bNode) goalB = true;
+        if (goalA && goalB) break;
+      }
       for (const e of this.adj[u]) {
         if (done[e.to]) continue;
         const nc = cur.cost + e.w;
@@ -167,17 +331,32 @@ export class RoadGraph {
         }
       }
     }
-    if (prev[goal] === -1) { this.routeCache.set(cacheKey, null); return null; }
+
+    const biasB = ROUTE_BIAS[this.roadClass[b.roadIdx]] ?? 1;
+    let bestTotal = Infinity, bestNode = -1;
+    for (const c of [{ node: b.aNode, ll: b.aLL }, { node: b.bNode, ll: b.bLL }]) {
+      if (costs[c.node] === Infinity) continue;
+      const total = costs[c.node] + dist(c.ll, b.pin) / biasB;
+      if (total < bestTotal) { bestTotal = total; bestNode = c.node; }
+    }
+    if (bestNode < 0) { this.routeCache.set(key, null); return null; }
+
     const ids: number[] = [];
-    for (let v = goal; v !== -1; v = prev[v]) ids.push(v);
+    for (let v = bestNode; v !== -1; v = prev[v]) {
+      ids.push(v);
+      if (prev[v] === -2) break;
+    }
     ids.reverse();
+
     // Rebuild each edge's full OSM geometry so curved roads stay curved on the minimap.
-    const points: LL[] = [this.nodeLL[ids[0]]];
+    const points: LL[] = [a.pin];
+    // Walk along the pin's road piece to the endpoint where the route leaves.
+    if (dist(points[points.length - 1], this.nodeLL[ids[0]]) > 0.05) points.push(this.nodeLL[ids[0]]);
     for (let i = 1; i < ids.length; i++) {
       const u = ids[i - 1], v = ids[i];
       const ri = prevRoad[v];
       if (ri >= 0) {
-        const road = this.data.roads[ri];
+        const road: RoadTuple = this.data.roads[ri];
         const chain: LL[] = road[10].map((p) => ({ lat: p[1], lng: p[0] }));
         const iu = this.closestIndex(chain, this.nodeLL[u]);
         const iv = this.closestIndex(chain, this.nodeLL[v]);
@@ -187,10 +366,14 @@ export class RoadGraph {
         } else points.push(this.nodeLL[v]);
       } else points.push(this.nodeLL[v]);
     }
+    const last = points[points.length - 1];
+    if (dist(last, b.pin) > 0.05) points.push(b.pin);
+    else points[points.length - 1] = b.pin;
+
     let distance = 0;
     for (let i = 1; i < points.length; i++) distance += dist(points[i - 1], points[i]);
-    const leg = { points, distance };
-    this.routeCache.set(cacheKey, leg);
+    const leg: RouteLeg = { points, distance };
+    this.routeCache.set(key, leg);
     return leg;
   }
 

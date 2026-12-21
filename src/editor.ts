@@ -5,6 +5,7 @@ import {
   type Vec2,
 } from './map/geo';
 import { GOOGLE_MAP_STYLE } from './map/google';
+import { analyzeReality } from './map/reality';
 import { audio } from './game/audio';
 
 export interface EditorCallbacks {
@@ -727,7 +728,7 @@ export class TrackEditorScreen {
           <div class="editor-panel-head">
             <p class="eyebrow">TRACK LAB · 33610</p>
             <h2>${existing ? 'Edit route' : 'Draw a circuit'}</h2>
-            <p>Drop 3 to 20 pins on real roads. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line.</p>
+            <p>Drop 3 to 20 pins on real roads. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line. The real-life match panel compares your route with the real 33610 map.</p>
           </div>
           <label class="field-label" for="ed-name">TRACK NAME</label>
           <input id="ed-name" class="text-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. Orient Avenue Shuffle" value="${esc(this.name)}" />
@@ -825,20 +826,55 @@ export class TrackEditorScreen {
     this.container.innerHTML = '';
   }
 
-  /** Scan the OpenStreetMap check text for the current pins and route. */
-  private refreshOsmCheck() {
+  /** Compare the current route with the real 33610 street map. */
+  private refreshReality() {
     const el = this.root?.querySelector('#ed-osm') as HTMLElement | null;
     if (!el) return;
     const n = this.pins.length;
-    if (!n) {
-      el.className = 'editor-osm';
-      el.innerHTML = '<b>OSM CHECK</b> Pins snap to OpenStreetMap roads. Every leg follows the real OSM street lines.';
+    const named = this.pins.filter((p) => p.road).length;
+    if (n < 2 || !this.legs.length) {
+      el.className = 'editor-osm' + (n > 0 && named === n ? ' ok' : '');
+      el.innerHTML = `<div class="real-head"><b>REAL-LIFE MATCH</b></div><p class="real-empty">${n
+        ? `${named} of ${n} pins sit on a mapped OpenStreetMap road. Add pins until the loop closes to compare the route with the real 33610 map.`
+        : 'Drop pins on real 33610 roads. Your route is compared with the real street map here.'}</p>`;
       return;
     }
-    const named = this.pins.filter((p) => p.road).length;
-    const route = this.length > 0 ? `${formatDistance(this.length)} route on OSM streets` : 'drop pins to build the route';
-    el.className = 'editor-osm' + (named === n && n >= 3 ? ' ok' : ' warn');
-    el.innerHTML = `<b>OSM CHECK</b> ${named} / ${n} pins on mapped OSM roads · ${route}${n < 3 ? ' · needs 3 pins to close the lap' : ''}`;
+    const rep = analyzeReality(this.data, this.pins, this.legs);
+    const pct = Math.round(rep.onRoadPct);
+    const clean = rep.onRoadPct >= 97 && rep.buildingsCrossed === 0 && rep.waterCrossed === 0 && named === n;
+    const warn = !clean && rep.onRoadPct >= 85;
+    el.className = 'editor-osm ' + (clean ? 'ok' : warn ? 'warn' : 'bad');
+    let summary: string;
+    if (clean) summary = 'This route follows the real 33610 street map. The race builds those same streets, buildings and slopes.';
+    else {
+      const bits: string[] = [];
+      if (rep.onRoadPct < 97) bits.push(`${formatDistance(rep.offRoadMeters)} of the route leaves the real streets.`);
+      if (rep.buildingsCrossed > 0) bits.push(`${rep.buildingsCrossed} real building${rep.buildingsCrossed > 1 ? 's sit' : ' sits'} on the route. The race removes those buildings so you can pass.`);
+      if (rep.waterCrossed > 0) bits.push(`The route crosses ${rep.waterCrossed} real water area${rep.waterCrossed > 1 ? 's' : ''}.`);
+      if (named < n) bits.push(`${n - named} pin${n - named > 1 ? 's are' : ' is'} off the mapped streets.`);
+      summary = bits.join(' ');
+    }
+    const unnamed = rep.streets.find((s) => s.name === 'Unnamed street')?.meters || 0;
+    const namedList = rep.streets.filter((s) => s.name !== 'Unnamed street');
+    const top = namedList.slice(0, 6);
+    const more = namedList.length - top.length;
+    let streetText = top.length
+      ? top.map((s) => `${esc(s.name)} <i>${formatDistance(s.meters)}</i>`).join(' · ') + (more > 0 ? ` · +${more} more` : '')
+      : 'OpenStreetMap has no street names for this route.';
+    if (unnamed > 0) streetText += ` · unnamed streets <i>${formatDistance(unnamed)}</i>`;
+    el.innerHTML = `
+      <div class="real-head"><b>REAL-LIFE MATCH</b><span class="real-score">${pct}%</span></div>
+      <div class="real-bar"><i style="width:${Math.max(2, Math.min(100, rep.onRoadPct))}%"></i></div>
+      <p class="real-sum">${summary}</p>
+      <div class="real-facts">
+        <span><em>On real streets</em><b>${pct}%</b></span>
+        <span><em>Pins on mapped roads</em><b>${named} / ${n}</b></span>
+        <span><em>Real buildings crossed</em><b class="${rep.buildingsCrossed ? 'bad' : ''}">${rep.buildingsCrossed}</b></span>
+        <span><em>Water crossed</em><b class="${rep.waterCrossed ? 'bad' : ''}">${rep.waterCrossed}</b></span>
+        <span><em>Route vs straight line</em><b>${rep.detour.toFixed(2)}×</b></span>
+        <span><em>Route length</em><b>${formatDistance(rep.length)}</b></span>
+      </div>
+      <p class="real-streets"><span>STREETS</span> ${streetText}</p>`;
   }
 
   /** Google Street View at the last pin: confirms the real street look before saving. */
@@ -990,7 +1026,7 @@ export class TrackEditorScreen {
         </div>`).join('');
       list.querySelectorAll<HTMLButtonElement>('[data-remove]').forEach((btn) => btn.addEventListener('click', () => this.removePin(Number(btn.dataset.remove))));
     }
-    this.refreshOsmCheck();
+    this.refreshReality();
     const save = this.q<HTMLButtonElement>('#ed-save');
     save.disabled = !(this.validName() && n >= 3 && n <= 20);
     this.q<HTMLButtonElement>('#ed-undo').disabled = n === 0;

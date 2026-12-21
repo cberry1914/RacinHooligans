@@ -455,6 +455,26 @@ kbd {
 .editor-osm.ok { border-color: rgba(76, 238, 139, 0.32); color: #c8dccd; }
 .editor-osm.ok b { color: var(--lime); }
 .editor-osm.warn b { color: var(--gold); }
+.editor-osm.bad { border-color: rgba(235, 102, 84, 0.4); color: #e3c7c2; }
+.editor-osm .real-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.editor-osm .real-head b { margin: 0; }
+.real-score { font-size: 19px; font-weight: 800; color: var(--gold); line-height: 1; }
+.editor-osm.ok .real-score { color: var(--lime); }
+.editor-osm.bad .real-score { color: #ff9c8e; }
+.real-bar { height: 5px; border-radius: 99px; background: rgba(255, 255, 255, 0.09); overflow: hidden; margin: 8px 0; }
+.real-bar i { display: block; height: 100%; border-radius: 99px; background: var(--gold); }
+.editor-osm.ok .real-bar i { background: var(--lime); }
+.editor-osm.bad .real-bar i { background: #e66a58; }
+.real-empty, .real-sum { margin: 5px 0 0; }
+.real-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 9px; }
+.real-facts span { display: flex; flex-direction: column; min-width: 0; }
+.real-facts em { font-style: normal; font-size: 9px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); }
+.editor-osm .real-facts b { margin: 1px 0 0; font-size: 12px; font-weight: 600; letter-spacing: 0; color: var(--text); }
+.editor-osm .real-facts b.bad { color: #ff9c8e; }
+.real-streets { margin: 9px 0 0; font-size: 11px; line-height: 1.55; color: var(--muted); }
+.real-streets span { display: inline-block; margin-right: 5px; font-size: 9px; font-weight: 800; letter-spacing: 0.12em; color: var(--gold); }
+.editor-osm.ok .real-streets span { color: var(--lime); }
+.real-streets i { font-style: normal; color: var(--dim); }
 .editor-sv { margin-top: 12px; }
 .editor-sv .field-label { display: block; margin-bottom: 6px; }
 .editor-sv-pano { position: relative; height: 150px; border-radius: 13px; overflow: hidden; border: 1px solid var(--line); background: #101c17; }
