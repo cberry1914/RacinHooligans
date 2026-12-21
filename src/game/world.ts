@@ -772,6 +772,10 @@ export class RaceWorld {
     const styles: FacadeStyle[] = ['brick', 'concrete', 'glass', 'stucco', 'industrial', 'garage'];
     for (const s of styles) { wallB[s] = new GeoBuilder(); roofB[s] = new GeoBuilder(); }
     const named: { name: string; x: number; z: number; y: number; area: number; height: number }[] = [];
+    const facadeNamed: { name: string; pts: Vec2[]; base: number; height: number }[] = [];
+    // Types and names that mark a home or apartment block, not a public place.
+    const RESIDENTIAL_TYPE = /house|detached|bungalow|villa|farmhouse|apartments?|residential|dormitory|semidetached|terrace|mobile_home/i;
+    const RESIDENTIAL_NAME = /\b(apartments?|apts?|residences?|condos?|condominiums?|townhomes?|townhouses?|villas?|duplex(es)?|mobile home|assisted living|senior living|nursing home)\b/i;
     const corridorRadius = this.sceneryNear + 130;
 
     // Footprints of every building in the map, for keeping new fill-in buildings clear of them.
@@ -794,7 +798,7 @@ export class RaceWorld {
     for (const bld of this.data.buildings) addFootprint(bld[5].map((p) => projectLngLat(p)));
 
     /** Adds one building to the merged walls, roof and collision grid. */
-    const emit = (pts: Vec2[], name: string, rawStyle: FacadeStyle, height: number) => {
+    const emit = (pts: Vec2[], name: string, rawStyle: FacadeStyle, height: number, residential = false) => {
       const style: FacadeStyle = wallB[rawStyle] ? rawStyle : 'concrete';
       const c = polygonCentroid(pts);
       const area = polygonArea(pts);
@@ -832,6 +836,7 @@ export class RaceWorld {
       }
       this.addBuildingCollision(pts, base, height, name);
       if (name && area > 280 && height >= 7) named.push({ name, x: c.x, z: c.z, y: roofY, area, height });
+      if (name && !residential && name.length <= 44 && area >= 40 && height >= 4.2) facadeNamed.push({ name, pts, base, height });
     };
 
     // Route segments, so a mapped roof or building that sits on the race line can be left out.
@@ -880,7 +885,8 @@ export class RaceWorld {
         const m = bld[0] % 10;
         if (m < 4) style = 'stucco'; else if (m < 6) style = 'concrete';
       }
-      emit(pts, bld[1] || '', style, height);
+      const residential = isHouse || houseType || RESIDENTIAL_TYPE.test(type) || RESIDENTIAL_NAME.test(bld[1] || '');
+      emit(pts, bld[1] || '', style, height, residential);
     }
 
     // 2) Fill gaps along the streets near the route where the map has no building.
@@ -1095,6 +1101,51 @@ export class RaceWorld {
       sp.position.set(n.x, n.y + 2.1, n.z);
       this.scene.add(sp);
       this.hotspots.push(sp);
+    }
+
+    // Facade name signs on every side of named non-residential buildings, so players
+    // can read the real place name from the road and check where it sits.
+    const signGeo = new THREE.PlaneGeometry(1, 1);
+    const signTex = new Map<string, THREE.CanvasTexture>();
+    const signMats = new Map<string, THREE.MeshBasicMaterial>();
+    let signCount = 0;
+    for (const b of facadeNamed) {
+      if (signCount >= 360) break;
+      let mat = signMats.get(b.name);
+      if (!mat) {
+        let tex = signTex.get(b.name);
+        if (!tex) {
+          tex = makeTextTexture(b.name.toUpperCase(), { width: 1024, height: 128, background: 'rgba(17,27,21,0.94)', color: '#f5f1e2', border: 'rgba(210,170,86,0.9)' });
+          signTex.set(b.name, tex);
+        }
+        mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+        signMats.set(b.name, mat);
+      }
+      // Footprint winding decides which way is out.
+      let area2 = 0;
+      for (let i = 0; i < b.pts.length; i++) {
+        const a = b.pts[i], c = b.pts[(i + 1) % b.pts.length];
+        area2 += a.x * c.z - c.x * a.z;
+      }
+      const orient = area2 >= 0 ? 1 : -1;
+      for (let i = 0; i < b.pts.length && signCount < 360; i++) {
+        const a = b.pts[i], c = b.pts[(i + 1) % b.pts.length];
+        const len = Math.hypot(c.x - a.x, c.z - a.z);
+        if (len < 4) continue;
+        const nx = orient * (c.z - a.z) / len, nz = -orient * (c.x - a.x) / len;
+        // Keep the 8:1 text aspect and stay on the wall below the roof.
+        const w = Math.min(clamp(len * 0.8, 4.8, 15), b.height * 0.42 * 8);
+        if (w < 3.6) continue;
+        const h = w / 8;
+        const mx = (a.x + c.x) / 2 + nx * 0.22, mz = (a.z + c.z) / 2 + nz * 0.22;
+        const my = b.base + clamp(b.height * 0.62, h / 2 + 0.4, b.height - h / 2 - 0.3);
+        const sign = new THREE.Mesh(signGeo, mat);
+        sign.scale.set(w, h, 1);
+        sign.position.set(mx, my, mz);
+        sign.lookAt(mx + nx, my, mz + nz);
+        this.scene.add(sign);
+        signCount++;
+      }
     }
   }
 

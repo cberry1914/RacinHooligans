@@ -11,7 +11,7 @@ import './styles.css';
 import type { ActionName, MapData, Profile, RacerDef, ScreenName, Settings, Track } from './types';
 import { RoadGraph } from './map/graph';
 import { clamp, formatDistance, formatTime, project, projectLngLat, unproject } from './map/geo';
-import { loadGoogleMaps, googleMapsKey, type GoogleMapsState } from './map/google';
+import { loadGoogleMaps, googleMapsKey, onGoogleAuthFailure, type GoogleMapsState } from './map/google';
 import { applyGooglePlaces, loadGooglePlacesCache, type PlacesStatus } from './map/places';
 import { buildBuiltinTracks, RACERS, racerById } from './data/tracks';
 import {
@@ -115,6 +115,10 @@ async function loadEverything() {
     buildShell();
     go('home');
     void loadGoogleMaps().then((state) => { googleState = state; updateTopbarRig(); });
+    onGoogleAuthFailure(() => {
+      googleState = { ready: false, reason: 'Google Maps refused the API key. Check billing, API restrictions and allowed sites.' };
+      updateTopbarRig();
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     app.innerHTML = `<div class="splash"><div class="splash-mark">!</div><p class="eyebrow">STARTUP ERROR</p><h1>Could not load the map.</h1><p class="splash-copy">${esc(message)}</p><button class="btn primary" id="splash-retry" type="button">Try again</button></div>`;

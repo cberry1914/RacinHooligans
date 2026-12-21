@@ -8,9 +8,22 @@ export interface GoogleMapsState {
 }
 
 let loadPromise: Promise<GoogleMapsState> | null = null;
+let authFailed = false;
+const authListeners = new Set<() => void>();
 
 export function googleMapsKey(): string {
   return String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+}
+
+/** True after Google refused the API key (billing, restrictions or allowed sites). */
+export function googleMapsAuthFailed(): boolean {
+  return authFailed;
+}
+
+/** Calls cb when Google refuses the API key while a map is open. */
+export function onGoogleAuthFailure(cb: () => void): () => void {
+  authListeners.add(cb);
+  return () => { authListeners.delete(cb); };
 }
 
 export function loadGoogleMaps(): Promise<GoogleMapsState> {
@@ -28,6 +41,14 @@ export function loadGoogleMaps(): Promise<GoogleMapsState> {
       resolve(state);
     };
     const timer = window.setTimeout(() => finish({ ready: false, reason: 'Google Maps did not load in time.' }), 14000);
+
+    // Google calls this when the key is refused (bad key, billing off, wrong site).
+    (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
+      authFailed = true;
+      window.clearTimeout(timer);
+      finish({ ready: false, reason: 'Google Maps refused the API key. Check billing, API restrictions and allowed sites.' });
+      authListeners.forEach((cb) => { try { cb(); } catch { /* ignore */ } });
+    };
 
     w.__gridlineGoogleMapsInit = async () => {
       try {

@@ -4,7 +4,7 @@ import {
   ORIGIN, clamp, formatDistance, formatTime, project, projectLngLat, polygonArea, polygonCentroid, unproject,
   type Vec2,
 } from './map/geo';
-import { GOOGLE_MAP_STYLE } from './map/google';
+import { GOOGLE_MAP_STYLE, googleMapsAuthFailed, onGoogleAuthFailure } from './map/google';
 import { analyzeReality } from './map/reality';
 import { audio } from './game/audio';
 
@@ -690,6 +690,8 @@ export class TrackEditorScreen {
   private msgTimer = 0;
   private destroyed = false;
   private svToken = 0;
+  private googleOk = false;
+  private googleWatch: { timer: number; observer: MutationObserver | null; unsub: () => void } | null = null;
 
   constructor(container: HTMLElement, data: MapData, graph: RoadGraph, editing: Track | null, cbs: EditorCallbacks) {
     this.container = container; this.data = data; this.graph = graph; this.editing = editing; this.cbs = cbs;
@@ -704,7 +706,8 @@ export class TrackEditorScreen {
       const built = this.graph.buildLegs(this.pins);
       this.legs = built?.legs || []; this.length = built?.length || 0;
     }
-    const google = this.cbs.googleReady;
+    this.googleOk = this.cbs.googleReady && !googleMapsAuthFailed();
+    const google = this.googleOk;
     this.container.innerHTML = `
       <div class="editor-layout">
         <section class="editor-map-panel">
@@ -777,6 +780,7 @@ export class TrackEditorScreen {
     this.backend.init((lat, lng) => this.addPin(lat, lng));
     this.backend.update(this.pins, this.legs);
     if (this.pins.length >= 2) this.backend.fit();
+    if (google) this.watchGoogleFailure(mapEl);
 
     this.q('#ed-name').addEventListener('input', (e) => {
       this.name = (e.target as HTMLInputElement).value;
@@ -822,8 +826,64 @@ export class TrackEditorScreen {
   destroy(): void {
     this.destroyed = true;
     if (this.msgTimer) window.clearTimeout(this.msgTimer);
+    this.stopGoogleWatch();
     this.backend?.destroy();
     this.container.innerHTML = '';
+  }
+
+  /** Watches for a Google Maps key error and switches to the built-in map if it happens. */
+  private watchGoogleFailure(el: HTMLElement) {
+    const fail = (note: string) => {
+      if (!this.googleOk || this.destroyed) return;
+      this.googleOk = false;
+      this.stopGoogleWatch();
+      this.useFallbackMap(el, note);
+    };
+    const unsub = onGoogleAuthFailure(() => fail(
+      'Google Maps refused the API key for this site. Check that billing, the Maps JavaScript API and the allowed sites are set for the key. The built-in 33610 map is used instead.',
+    ));
+    const check = () => {
+      const txt = el.textContent || '';
+      if (el.querySelector('.gm-err-container') || /didn'?t load Google Maps correctly|Oops!?\s*Something went wrong|Something went wrong\.\s*This page/i.test(txt)) {
+        fail('Google Maps did not display on this page. Check billing, the Maps JavaScript API and the allowed sites for the key. The built-in 33610 map is used instead.');
+      }
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+    const timer = window.setInterval(check, 350);
+    this.googleWatch = { timer, observer, unsub };
+    window.setTimeout(check, 900);
+  }
+
+  private stopGoogleWatch() {
+    if (!this.googleWatch) return;
+    window.clearInterval(this.googleWatch.timer);
+    this.googleWatch.observer?.disconnect();
+    this.googleWatch.unsub();
+    this.googleWatch = null;
+  }
+
+  /** Replaces a failed Google basemap with the built-in 33610 street map. */
+  private useFallbackMap(el: HTMLElement, note: string) {
+    try { this.backend?.destroy(); } catch { /* ignore */ }
+    el.innerHTML = '';
+    this.backend = new CanvasMapBackend(el, this.data, this.graph, this.cbs);
+    this.backend.init((lat, lng) => this.addPin(lat, lng));
+    this.backend.update(this.pins, this.legs);
+    if (this.pins.length >= 2) this.backend.fit();
+    const pill = this.root?.querySelector('.map-source-pill');
+    if (pill) {
+      pill.textContent = '33610 STREET MAP';
+      pill.classList.remove('gm');
+      pill.setAttribute('title', note);
+    }
+    const panel = this.root?.querySelector('.editor-map-panel');
+    if (panel) {
+      let noteEl = panel.querySelector('.editor-note') as HTMLElement | null;
+      if (!noteEl) { noteEl = document.createElement('div'); noteEl.className = 'editor-note'; panel.appendChild(noteEl); }
+      noteEl.textContent = note;
+    }
+    this.updateStreetView();
   }
 
   /** Compare the current route with the real 33610 street map. */
@@ -885,6 +945,10 @@ export class TrackEditorScreen {
     const pin = this.pins[this.pins.length - 1];
     if (!this.cbs.googleReady) {
       el.innerHTML = '<div class="sv-loading small"><b>Street View needs a key.</b><span>Add <code>VITE_GOOGLE_MAPS_API_KEY</code> to .env to scan Street View images at each pin.</span></div>';
+      return;
+    }
+    if (!this.googleOk) {
+      el.innerHTML = '<div class="sv-loading small"><b>Street View is off.</b><span>Google Maps refused the API key for this site. Street View needs the same key.</span></div>';
       return;
     }
     if (!pin) {
