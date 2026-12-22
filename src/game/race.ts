@@ -955,7 +955,7 @@ export class RaceSession {
     // Building, street-object and interstate barrier collisions.
     const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.45, 0.62);
     const pHit = this.world.resolveProps(r.x, r.z, 0.62);
-    const wHit = this.world.resolveBarriers(r.x, r.z, 0.62);
+    const wHit = this.world.resolveBarriers(r.x, r.z, 0.62, r.y);
     let hit = bHit.depth >= pHit.depth ? bHit : pHit;
     if (wHit.depth > hit.depth) hit = wHit;
     if (hit.hit) {
@@ -1205,7 +1205,7 @@ export class RaceSession {
       r.speed += clamp(targetSpeed - r.speed, -13 * dt, accel * dt);
       const fx = Math.sin(r.heading), fz = Math.cos(r.heading);
       r.x += fx * r.speed * dt; r.z += fz * r.speed * dt;
-      const aiWall = this.world.resolveBarriers(r.x, r.z, 0.62);
+      const aiWall = this.world.resolveBarriers(r.x, r.z, 0.62, r.y);
       if (aiWall.hit) { r.x += aiWall.nx * aiWall.depth; r.z += aiWall.nz * aiWall.depth; }
       r.vF = r.speed; r.vx = fx * r.speed; r.vz = fz * r.speed;
       r.legDist += r.speed * dt;

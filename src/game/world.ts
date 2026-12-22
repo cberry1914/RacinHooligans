@@ -54,6 +54,8 @@ interface ElevSeg {
 /** Wall line along a route leg that uses an interstate or ramp. Karts must stay between the walls. */
 interface BarrierSeg {
   ax: number; az: number; bx: number; bz: number; nx: number; nz: number; hw: number;
+  /** Height of the barrier above the ground in metres. Zero for ground-level walls. */
+  off: number;
 }
 
 interface BuildingBox {
@@ -132,6 +134,8 @@ const TAU = Math.PI * 2.14;
 const DECK_HEIGHT = 6.5;
 /** Length over which a ramp climbs from the ground to the interstate deck. */
 const RAMP_TAPER = 95;
+/** Largest step up a kart can take onto a ramp in one move, in metres. */
+const CLIMB_STEP = 0.75;
 
 // Terrain mesh grid. The kart, roads and props use the same triangle heights as this mesh.
 const TERRAIN_SEG_X = 200;
@@ -402,48 +406,122 @@ export class RaceWorld {
   }
 
   // ---------------------------------------------------------------- raised interstates
-  /** Plans the deck height of every interstate mainline and ramp before the world is drawn. */
+  /**
+   * Plans the deck height of every interstate mainline and ramp before the world is drawn.
+   * Mainlines sit at full deck height. Ramps are joined into chains: a chain climbs from 0 at the
+   * ground street end to the deck height over RAMP_TAPER metres, so every ramp meets the road.
+   */
   private buildElevPlan() {
+    const isMainCls = (cls: string) => cls === 'motorway' || cls === 'trunk';
+    const isRampCls = (cls: string) => cls === 'motorway_link' || cls === 'trunk_link';
     const mainLines: Vec2[][] = [];
-    for (const road of this.data.roads) {
-      const cls = road[2];
-      if (cls !== 'motorway' && cls !== 'trunk') continue;
-      const pts = road[10].map((p) => projectLngLat(p));
-      if (pts.length >= 2) mainLines.push(pts);
-    }
-    const distToMain = (x: number, z: number): number => {
-      let best = Infinity;
-      for (const line of mainLines) {
-        for (let i = 1; i < line.length; i++) {
-          const q = nearestOnSegment(x, z, line[i - 1].x, line[i - 1].z, line[i].x, line[i].z);
-          if (q.d2 < best) best = q.d2;
-        }
-      }
-      return Math.sqrt(best);
-    };
+    const groundLines: Vec2[][] = [];
+    const ramps: { ri: number; dense: Vec2[]; cum: number[] }[] = [];
     for (let ri = 0; ri < this.data.roads.length; ri++) {
       const road = this.data.roads[ri];
       const cls = road[2];
-      const main = cls === 'motorway' || cls === 'trunk';
-      const ramp = cls === 'motorway_link' || cls === 'trunk_link';
-      if (!main && !ramp) continue;
-      const raw = road[10].map((p) => projectLngLat(p));
-      if (raw.length < 2) continue;
-      const dense = densify(raw, 3);
-      // The mainline sits at full deck height. A ramp starts at deck height near the mainline
-      // and slopes down to the ground street at its far end.
-      const offs = dense.map((p) => main ? DECK_HEIGHT : DECK_HEIGHT * clamp(1 - distToMain(p.x, p.z) / RAMP_TAPER, 0, 1));
+      const pts = road[10].map((p) => projectLngLat(p));
+      if (pts.length < 2) continue;
+      if (isMainCls(cls)) { mainLines.push(pts); continue; }
+      if (!isRampCls(cls)) { groundLines.push(pts); continue; }
+      const dense = densify(pts, 3);
+      const cum: number[] = [0];
+      for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z));
+      ramps.push({ ri, dense, cum });
+    }
+    const distTo = (x: number, z: number, lines: Vec2[][]): number => {
+      let best2 = Infinity;
+      for (const line of lines) {
+        for (let i = 1; i < line.length; i++) {
+          const q = nearestOnSegment(x, z, line[i - 1].x, line[i - 1].z, line[i].x, line[i].z);
+          if (q.d2 < best2) best2 = q.d2;
+        }
+      }
+      return Math.sqrt(best2);
+    };
+
+    // Join ramp ends that touch (OSM splits ramps into short ways).
+    const nEnd = ramps.length * 2;
+    const parent = Array.from({ length: nEnd }, (_, i) => i);
+    const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    const unite = (a: number, b: number) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
+    const endPt = (e: number): Vec2 => { const w = ramps[e >> 1]; return e & 1 ? w.dense[w.dense.length - 1] : w.dense[0]; };
+    for (let i = 0; i < nEnd; i++) {
+      const a = endPt(i);
+      for (let j = i + 1; j < nEnd; j++) {
+        const b = endPt(j);
+        if (Math.hypot(a.x - b.x, a.z - b.z) <= 20) unite(i, j);
+      }
+    }
+    const clusterDeck = new Set<number>();
+    const clusterGround = new Set<number>();
+    for (let e = 0; e < nEnd; e++) {
+      const root = find(e), p = endPt(e);
+      if (distTo(p.x, p.z, mainLines) <= 12) clusterDeck.add(root);
+      if (distTo(p.x, p.z, groundLines) <= 14) clusterGround.add(root);
+    }
+
+    // Shortest ramp distance from the ground street to each ramp end.
+    const distNode = new Map<number, number>();
+    for (const root of clusterGround) if (!clusterDeck.has(root)) distNode.set(root, 0);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let wi = 0; wi < ramps.length; wi++) {
+        const a = find(wi * 2), b = find(wi * 2 + 1);
+        const len = ramps[wi].cum[ramps[wi].cum.length - 1];
+        const da = distNode.get(a), db = distNode.get(b);
+        if (da != null && !clusterDeck.has(b) && (db == null || da + len < db)) { distNode.set(b, da + len); changed = true; }
+        if (db != null && !clusterDeck.has(a) && (da == null || db + len < da)) { distNode.set(a, db + len); changed = true; }
+      }
+    }
+    // Ramp pieces with no ground link stay at deck height when they link to the interstate.
+    const deckReach = new Set<number>(clusterDeck);
+    changed = true;
+    while (changed) {
+      changed = false;
+      for (let wi = 0; wi < ramps.length; wi++) {
+        const a = find(wi * 2), b = find(wi * 2 + 1);
+        if (deckReach.has(a) && !deckReach.has(b) && distNode.get(b) == null) { deckReach.add(b); changed = true; }
+        if (deckReach.has(b) && !deckReach.has(a) && distNode.get(a) == null) { deckReach.add(a); changed = true; }
+      }
+    }
+    const fracOf = (root: number): number => {
+      if (clusterDeck.has(root)) return 1;
+      const d = distNode.get(root);
+      if (d == null) return deckReach.has(root) ? 1 : 0;
+      return clamp(d / RAMP_TAPER, 0, 1);
+    };
+
+    for (let wi = 0; wi < ramps.length; wi++) {
+      const w = ramps[wi];
+      const f0 = fracOf(find(wi * 2)), f1 = fracOf(find(wi * 2 + 1));
+      const total = w.cum[w.cum.length - 1] || 1;
+      const offs = w.dense.map((_, i) => DECK_HEIGHT * (f0 + (f1 - f0) * (w.cum[i] / total)));
+      const hw = raceRoadWidth(this.data.roads[w.ri][3]) / 2;
+      this.roadElev.set(w.ri, { dense: w.dense, offs, hw });
+    }
+    for (let ri = 0; ri < this.data.roads.length; ri++) {
+      const road = this.data.roads[ri];
+      if (!isMainCls(road[2])) continue;
+      const pts = road[10].map((p) => projectLngLat(p));
+      if (pts.length < 2) continue;
+      const dense = densify(pts, 3);
       const hw = raceRoadWidth(road[3]) / 2;
-      this.roadElev.set(ri, { dense, offs, hw });
+      this.roadElev.set(ri, { dense, offs: dense.map(() => DECK_HEIGHT), hw });
     }
   }
 
-  /** Nearest raised deck under (or beside) a point, if any. */
-  private deckInfo(x: number, z: number): { off: number; hw: number } | null {
+  /**
+   * Nearest raised deck under (or beside) a point, if any. With a kart height y, a deck at the
+   * kart's own layer wins over a deck that crosses above or below it.
+   */
+  private deckInfo(x: number, z: number, y?: number): { off: number; hw: number } | null {
     const cx = Math.floor(x / this.elevCell), cz = Math.floor(z / this.elevCell);
     const seen = new Set<ElevSeg>();
+    const gy = y == null ? 0 : this.heightAt(x, z);
     let best: { off: number; hw: number } | null = null;
-    let bestD = Infinity;
+    let bestScore = Infinity;
     for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
       const arr = this.elevGrid.get(`${ix},${iz}`);
       if (!arr) continue;
@@ -455,9 +533,12 @@ export class RaceWorld {
         let t = l2 > 1e-9 ? ((x - s.ax) * dx + (z - s.az) * dz) / l2 : 0;
         t = clamp(t, 0, 1);
         const d = Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t));
-        if (d <= s.hw && d < bestD) {
-          bestD = d;
-          best = { off: s.offA + (s.offB - s.offA) * t, hw: s.hw };
+        if (d > s.hw) continue;
+        const off = s.offA + (s.offB - s.offA) * t;
+        const score = y == null ? d : Math.abs(y - (gy + off)) * 1000 + d;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { off, hw: s.hw };
         }
       }
     }
@@ -473,14 +554,19 @@ export class RaceWorld {
   /**
    * Height a kart should ride at. The kart keeps the layer it is already on: a kart on a
    * ground street passes under an interstate, and a kart on the deck stays on the deck.
+   * A kart at ground level climbs onto a ramp when the ramp surface is close to its height.
    */
   driveHeight(x: number, z: number, y?: number): number {
     const ground = this.heightAt(x, z);
-    const info = this.deckInfo(x, z);
+    const info = this.deckInfo(x, z, y);
     if (!info || info.off < 0.05) return ground;
     const deck = ground + info.off;
     if (y == null) return deck;
-    return Math.abs(y - deck) <= Math.abs(y - ground) ? deck : ground;
+    const toDeck = Math.abs(y - deck);
+    const toGround = Math.abs(y - ground);
+    if (toDeck <= toGround) return deck;
+    if (toDeck <= CLIMB_STEP) return deck;
+    return ground;
   }
 
   /** Nearest road segment on the point's own road layer, using distance relative to road half width. */
@@ -2217,7 +2303,9 @@ export class RaceWorld {
         const nx = -tz, nz = tx;
         // Wall line sits just off the road edge so a kart on the road centerline never touches it.
         const wallHw = best.hw + 0.3;
-        const seg: BarrierSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, nx, nz, hw: wallHw };
+        // Raised sections already have a concrete barrier on the deck edge.
+        const deckOff = this.elevOffsetAt(mid.x, mid.z);
+        const seg: BarrierSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, nx, nz, hw: wallHw, off: deckOff };
         this.barriers.push(seg);
         const pad = wallHw + 1;
         const minX = Math.floor((Math.min(a.x, b.x) - pad) / this.barrierCell), maxX = Math.floor((Math.max(a.x, b.x) + pad) / this.barrierCell);
@@ -2228,8 +2316,6 @@ export class RaceWorld {
           if (!arr) { arr = []; this.barrierGrid.set(key, arr); }
           arr.push(seg);
         }
-        // Raised sections already have a concrete barrier on the deck edge.
-        const deckOff = this.elevOffsetAt(mid.x, mid.z);
         if (deckOff < 0.22) {
           for (const side of [-1, 1]) {
             const ex = mid.x + nx * wallHw * side, ez = mid.z + nz * wallHw * side;
@@ -2257,13 +2343,19 @@ export class RaceWorld {
   }
 
   /** Pushes a kart back inside the barrier walls on interstate and ramp sections. */
-  resolveBarriers(x: number, z: number, radius: number): BuildingHit {
+  resolveBarriers(x: number, z: number, radius: number, y?: number): BuildingHit {
     const gx = Math.floor(x / this.barrierCell), gz = Math.floor(z / this.barrierCell);
+    const gy = y == null ? 0 : this.heightAt(x, z);
     let best: BuildingHit = { hit: false, nx: 0, nz: 0, depth: 0, name: '' };
     for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iz = gz - 1; iz <= gz + 1; iz++) {
       const arr = this.barrierGrid.get(`${ix},${iz}`);
       if (!arr) continue;
       for (const s of arr) {
+        // A deck wall does not stop a kart on the street below, and a ground wall does not stop a kart on the deck.
+        if (y != null) {
+          if (s.off > 0.6 && y < gy + s.off * 0.55) continue;
+          if (s.off < 0.6 && y > gy + 1.5) continue;
+        }
         const dx = s.bx - s.ax, dz = s.bz - s.az;
         const l2 = dx * dx + dz * dz;
         if (l2 < 1e-6) continue;
