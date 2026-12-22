@@ -954,7 +954,7 @@ export class RaceSession {
 
     // Building, street-object and interstate barrier collisions.
     const bHit = this.world.resolveBuildings(r.x, r.z, r.y + 0.45, 0.62);
-    const pHit = this.world.resolveProps(r.x, r.z, 0.62);
+    const pHit = this.world.resolveProps(r.x, r.z, 0.62, r.y);
     const wHit = this.world.resolveBarriers(r.x, r.z, 0.62, r.y);
     let hit = bHit.depth >= pHit.depth ? bHit : pHit;
     if (wHit.depth > hit.depth) hit = wHit;

@@ -35,7 +35,7 @@ export interface BuildingHit {
   hit: boolean; nx: number; nz: number; depth: number; name: string;
 }
 
-interface SolidProp { x: number; z: number; r: number; name: string; }
+interface SolidProp { x: number; z: number; r: number; name: string; base: number; top: number; }
 interface SpeedHump { x: number; z: number; tx: number; tz: number; hw: number; }
 
 interface RoadCondition { discolor: number; construction: boolean; potholeRate: number; }
@@ -1009,7 +1009,7 @@ export class RaceWorld {
               const gy = this.heightAt(x, z);
               const h = off - 0.85;
               deckPillars.push({ x, y: gy, z, h });
-              this.registerSolid(x, z, 0.9, 'Bridge pillar');
+              this.registerSolid(x, z, 0.9, 'Bridge pillar', gy, gy + h);
             }
             nextPillar += 28;
           }
@@ -1594,8 +1594,8 @@ export class RaceWorld {
     return false;
   }
 
-  private registerSolid(x: number, z: number, r: number, name: string) {
-    const s: SolidProp = { x, z, r, name };
+  private registerSolid(x: number, z: number, r: number, name: string, base = 0, top = Infinity) {
+    const s: SolidProp = { x, z, r, name, base, top };
     this.solidCount++;
     const minX = Math.floor((x - r) / this.solidCell), maxX = Math.floor((x + r) / this.solidCell);
     const minZ = Math.floor((z - r) / this.solidCell), maxZ = Math.floor((z + r) / this.solidCell);
@@ -1608,13 +1608,15 @@ export class RaceWorld {
   }
 
   /** Round solid things a kart can hit: tree trunks, lamp poles and parked cars. */
-  resolveProps(x: number, z: number, radius: number): BuildingHit {
+  resolveProps(x: number, z: number, radius: number, y?: number): BuildingHit {
     const cx = Math.floor(x / this.solidCell), cz = Math.floor(z / this.solidCell);
     let best: BuildingHit = { hit: false, nx: 0, nz: 0, depth: 0, name: '' };
     for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
       const arr = this.solidGrid.get(`${ix},${iz}`);
       if (!arr) continue;
       for (const s of arr) {
+        // A kart on the raised deck passes above ground objects and bridge pillars.
+        if (y != null && (y > s.top + 0.1 || y < s.base - 1.2)) continue;
         const dx = x - s.x, dz = z - s.z, d = Math.hypot(dx, dz), min = s.r + radius;
         if (d >= min) continue;
         const depth = min - d;
@@ -1827,11 +1829,13 @@ export class RaceWorld {
       const y = this.heightAt(x, z);
       const isPalm = forcePalm || rng() < 0.2;
       if (isPalm) {
-        palms.push({ x, y, z, h: 5.2 + rng() * 3.4, rot: rng() * TAU });
-        this.registerSolid(x, z, 0.36, 'Palm tree');
+        const ph = 5.2 + rng() * 3.4;
+        palms.push({ x, y, z, h: ph, rot: rng() * TAU });
+        this.registerSolid(x, z, 0.36, 'Palm tree', y, y + ph);
       } else {
-        oaks.push({ x, y, z, h: 2.1 + rng() * 1.8, r: 2.1 + rng() * 1.9, shade: rng() });
-        this.registerSolid(x, z, 0.5, 'Tree');
+        const oh = 2.1 + rng() * 1.8, or = 2.1 + rng() * 1.9;
+        oaks.push({ x, y, z, h: oh, r: or, shade: rng() });
+        this.registerSolid(x, z, 0.5, 'Tree', y, y + oh + or * 1.5);
       }
     };
 
@@ -1966,7 +1970,7 @@ export class RaceWorld {
           if (this.resolveProps(x, z, 2.2).hit) continue;
           const rot = (alongX ? 0 : Math.PI / 2) + (rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * 0.08;
           cars.push({ x, y: this.heightAt(x, z), z, rot, color: palette[Math.floor(rng() * palette.length)] });
-          this.registerSolid(x, z, 1.55, 'Parked car');
+          this.registerSolid(x, z, 1.55, 'Parked car', this.heightAt(x, z), this.heightAt(x, z) + 1.8);
         }
       }
     }
@@ -2005,9 +2009,12 @@ export class RaceWorld {
       }
       if (!bestSeg) continue;
       if (!this.nearRoute(rl.x, rl.z, 280)) continue;
+      // Lamps mapped along a raised interstate would stand on the ground and poke through the deck. Leave them out.
+      if (this.roadElev.has(bestSeg.roadIndex)) continue;
       const dx = bestQ.x - rl.x, dz = bestQ.z - rl.z, d = Math.hypot(dx, dz) || 1;
-      lights.push({ x: rl.x, y: this.heightAt(rl.x, rl.z), z: rl.z, inX: dx / d, inZ: dz / d });
-      this.registerSolid(rl.x, rl.z, 0.28, 'Street lamp');
+      const ly = this.heightAt(rl.x, rl.z);
+      lights.push({ x: rl.x, y: ly, z: rl.z, inX: dx / d, inZ: dz / d });
+      this.registerSolid(rl.x, rl.z, 0.28, 'Street lamp', ly, ly + 7.6);
     }
     const nearExisting = (x: number, z: number, minDist: number) => {
       for (const l of lights) if ((l.x - x) ** 2 + (l.z - z) ** 2 < minDist * minDist) return true;
@@ -2032,8 +2039,9 @@ export class RaceWorld {
             const side = (Math.floor(next / 42) % 2 === 0) ? 1 : -1;
             const px = x + f.nx * (hw + 1.3) * side, pz = z + f.nz * (hw + 1.3) * side;
             if (!nearExisting(px, pz, 26) && !this.resolveProps(px, pz, 0.5).hit) {
-              lights.push({ x: px, y: this.heightAt(px, pz), z: pz, inX: -f.nx * side, inZ: -f.nz * side });
-              this.registerSolid(px, pz, 0.28, 'Street lamp');
+              const ly = this.heightAt(px, pz);
+              lights.push({ x: px, y: ly, z: pz, inX: -f.nx * side, inZ: -f.nz * side });
+              this.registerSolid(px, pz, 0.28, 'Street lamp', ly, ly + 7.6);
             }
             next += 46 + (road[9] % 9);
           } else next += 55;
