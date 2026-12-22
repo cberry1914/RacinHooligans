@@ -760,17 +760,17 @@ function renderSettings() {
           <div><p class="eyebrow">ABOUT THIS DEMO</p><h2>33610, built into a kart racer.</h2><p>This demo covers a core section of east Tampa's 33610 area — roughly 5.5 km east to west and 3.2 km north to south around Orient Road, Hillsborough Avenue, the Seminole Hard Rock and the Florida State Fairgrounds.</p></div>
         </div>
         <div class="about-grid">
-          <div class="about-card"><span>ROADS</span><b>${data.roads.length.toLocaleString()}</b><p>Drivable ways from residential streets and service lanes to Hillsborough Avenue and I-4.</p></div>
-          <div class="about-card"><span>BUILDINGS</span><b>${data.buildings.length.toLocaleString()}</b><p>Real footprints. Height comes from map tags when present, otherwise from a use-based estimate. Names and uses along the built-in circuits come from cached Google Places data.</p></div>
-          <div class="about-card"><span>LAND USE</span><b>${data.areas.length.toLocaleString()}</b><p>Parking lots, parks, water, cemeteries, fairgrounds and commercial parcels you can drive onto.</p></div>
+          <div class="about-card"><span>ROADS</span><b>${data.roads.length.toLocaleString()}</b><p>Real mapped roads only, from neighborhood streets and service lanes to Hillsborough Avenue and I-4. No extra roads are added. I-4 runs on raised decks with edge barriers, and ramps are the only way on or off.</p></div>
+          <div class="about-card"><span>BUILDINGS</span><b>${data.buildings.length.toLocaleString()}</b><p>Only real footprints from OpenStreetMap and places on Google Maps. No extra buildings are added just to fill space. Height comes from map tags when present, otherwise from a use-based estimate.</p></div>
+          <div class="about-card"><span>LAND USE</span><b>${data.areas.length.toLocaleString()}</b><p>Real parking lots, parks, lakes, the Tampa Bypass Canal, cemeteries, the Florida State Fairgrounds and commercial parcels from OpenStreetMap.</p></div>
           <div class="about-card"><span>TERRAIN</span><b>${data.elevation.rows} × ${data.elevation.cols}</b><p>Real elevation samples drive the road slopes. The engine applies a 3× visual scale so hills and dips read clearly at kart speed.</p></div>
         </div>
         <div class="about-info">
           <div>
             <h3>What is real, and what is play?</h3>
             <ul>
-              <li><b>Real:</b> road geometry, street names, building footprints and land use from OpenStreetMap; building names and uses along the built-in circuits from Google Places data (cached in the project); terrain heights from Copernicus DEM via Open-Meteo; traffic-signal locations from OpenStreetMap.</li>
-              <li><b>Assumed:</b> building heights without map tags, facade styles, pothole positions, patchwork and construction zones. These are seeded per road so they stay the same every run.</li>
+              <li><b>Real:</b> road geometry, street names, building footprints, lakes, canals and land use from OpenStreetMap; building names and uses along the built-in circuits from Google Places data (cached in the project); terrain heights from Copernicus DEM via Open-Meteo; traffic-signal locations from OpenStreetMap. No generated buildings or extra roads are added.</li>
+              <li><b>Assumed:</b> building heights without map tags, facade styles, pothole positions, patchwork and construction zones. Interstate decks use a fixed height above the ground, and ramp slopes are estimated so ramps reach the mainline. These are seeded per road so they stay the same every run.</li>
               <li><b>Game:</b> arcade handling, drift boosts, AI racers, checkpoint radius, shortcut bonus and the 3× elevation scale.</li>
             </ul>
           </div>

@@ -87,6 +87,17 @@ export class RaceMinimap {
       pts.forEach((p, i) => { if (i === 0) ctx.moveTo(tx(p.x), ty(p.z)); else ctx.lineTo(tx(p.x), ty(p.z)); });
       ctx.closePath(); ctx.fillStyle = color; ctx.fill();
     }
+    // Real canals and rivers.
+    for (const w of data.waterways || []) {
+      const pts = w[2].map((p) => projectLngLat(p));
+      if (pts.length < 2 || !visible(pts)) continue;
+      ctx.strokeStyle = '#1d3d4d';
+      ctx.lineWidth = Math.max(2.2, w[1] * this.baseScale * 0.85);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.beginPath();
+      pts.forEach((p, i) => { if (i === 0) ctx.moveTo(tx(p.x), ty(p.z)); else ctx.lineTo(tx(p.x), ty(p.z)); });
+      ctx.stroke();
+    }
     // Roads: minor first, arterials on top.
     const order = ['service', 'residential', 'unclassified', 'living_street', 'road', 'track', 'tertiary_link', 'secondary_link', 'primary_link', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway_link', 'trunk_link', 'motorway'];
     const sorted = [...data.roads].sort((a, b) => order.indexOf(a[2]) - order.indexOf(b[2]));

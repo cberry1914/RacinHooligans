@@ -193,38 +193,8 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
         bld[3] = rule.style;
         if (bld[4] < rule.height) bld[4] = rule.height;
       }
-      // A big place in Google Maps gets a big building here too. When the OSM outline is
-      // a small generic box for a casino, hotel, mall or hall, grow it toward the rule size
-      // if the larger footprint stays clear of roads and other buildings.
-      if (rec && rec.poly && generic && (rule.width >= 18 || rule.height >= 11)) {
-        const curArea = polygonArea(rec.poly);
-        const targetArea = rule.width * rule.depth * 0.72;
-        if (curArea > 1 && curArea < targetArea * 0.78) {
-          const k = Math.min(1.6, Math.sqrt(targetArea / curArea));
-          const grown = rec.poly.map((p) => ({ x: rec.cx + (p.x - rec.cx) * k, z: rec.cz + (p.z - rec.cz) * k }));
-          let clear = true;
-          let grownR = 0;
-          for (const p of grown) grownR = Math.max(grownR, Math.hypot(p.x - rec.cx, p.z - rec.cz));
-          for (const other of records) {
-            if (other.idx === best || !other.poly) continue;
-            if (Math.hypot(other.cx - rec.cx, other.cz - rec.cz) > grownR + other.r + 4) continue;
-            if (polyClose(grown, other.poly, 0.8)) { clear = false; break; }
-          }
-          if (clear) {
-            const grownLL: LngLat[] = grown.map((p) => {
-              const ll = unproject(p.x, p.z);
-              return [Math.round(ll.lng * 1e6) / 1e6, Math.round(ll.lat * 1e6) / 1e6] as LngLat;
-            });
-            if (clearOfRoads(segs, rec.cx, rec.cz, grownLL)) {
-              bld[5] = grownLL;
-              rec.poly = grown;
-              let r = 0;
-              for (const p of grown) r = Math.max(r, Math.hypot(p.x - rec.cx, p.z - rec.cz));
-              rec.r = r;
-            }
-          }
-        }
-      }
+      // The mapped footprint keeps its real shape. Only the name, use and height come from Google.
+      void rec;
       stats.matched++;
       continue;
     }

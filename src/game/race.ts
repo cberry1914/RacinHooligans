@@ -448,7 +448,7 @@ export class RaceSession {
     const arrow = this.guideArrow;
     if (!arrow) return;
     const r = this.player;
-    const pinY = this.world.heightAt(pin.x, pin.z) + 1.2;
+    const pinY = this.world.driveHeight(pin.x, pin.z, r.y) + 1.2;
     this.guideDir.set(pin.x - r.x, pinY - (r.y + 0.8), pin.z - r.z);
     // Camera-local axes: x = right, y = up, z = toward the viewer.
     this.guideQ1.copy(this.camera.quaternion).invert();
@@ -531,7 +531,7 @@ export class RaceSession {
       const leg = this.worldLegs[0];
       const s = sampleLeg(leg, along);
       const nx = -s.tz, nz = s.tx;
-      r.x = s.x + nx * lateral; r.z = s.z + nz * lateral; r.y = this.world.heightAt(r.x, r.z) + 0.1;
+      r.x = s.x + nx * lateral; r.z = s.z + nz * lateral; r.y = this.world.driveHeight(r.x, r.z) + 0.1;
       r.heading = Math.atan2(s.tx, s.tz);
       r.vx = 0; r.vz = 0; r.vy = 0; r.vF = 0; r.speed = 0; r.grounded = true;
       r.steerInput = 0; r.steerVisual = 0; r.drifting = false; r.driftDir = 0; r.driftCharge = 0; r.driftTier = 0;
@@ -756,7 +756,7 @@ export class RaceSession {
     }
     // Idle engine during the countdown.
     audio.setEngine(true, 0, 0); audio.setSkid(0);
-    for (const r of this.racers) { r.y = this.world.heightAt(r.x, r.z) + 0.1; r.model.group.position.set(r.x, r.y, r.z); }
+    for (const r of this.racers) { r.y = this.world.driveHeight(r.x, r.z, r.y) + 0.1; r.model.group.position.set(r.x, r.y, r.z); }
   }
 
   private updateAudio(racing: boolean) {
@@ -807,7 +807,7 @@ export class RaceSession {
     const leg = this.worldLegs[p.legIndex];
     const near = this.world.nearestOnLeg(p.legIndex, p.x, p.z);
     const s = sampleLeg(leg, leg.cum[Math.max(0, near.index - 1)]);
-    p.x = s.x; p.z = s.z; p.y = this.world.heightAt(s.x, s.z) + 0.1;
+    p.x = s.x; p.z = s.z; p.y = this.world.driveHeight(s.x, s.z, p.y) + 0.1;
     p.heading = Math.atan2(s.tx, s.tz);
     p.vx = 0; p.vz = 0; p.vF = 0; p.vy = 0; p.grounded = true; p.steerInput = 0; p.steerVisual = 0;
     p.drifting = false; p.driftCharge = 0; p.driftTier = 0; p.boostTimer = 0; p.boostPower = 0; p.bumpCooldown = 0;
@@ -852,7 +852,7 @@ export class RaceSession {
       this.releaseDrift(r);
     }
 
-    const sq = this.world.surfaceAt(r.x, r.z);
+    const sq = this.world.surfaceAt(r.x, r.z, r.y);
     r.lastSurface = sq;
     const eff = this.effectiveSurface(r, sq);
     const boosting = r.boostTimer > 0;
@@ -916,7 +916,7 @@ export class RaceSession {
     r.vF = vF;
 
     // Vertical motion: follow terrain unless hopping.
-    const groundY = this.world.heightAt(r.x, r.z) + 0.1;
+    const groundY = this.world.driveHeight(r.x, r.z, r.y) + 0.1;
     if (!r.grounded) {
       r.vy -= 19.6 * dt;
       r.y += r.vy * dt;
@@ -1159,7 +1159,7 @@ export class RaceSession {
     vF -= Math.sign(vF) * Math.min(Math.abs(vF), (2.5 + Math.abs(vF) * 0.18) * dt);
     r.vx = fx * vF; r.vz = fz * vF; r.vF = vF;
     r.x += r.vx * dt; r.z += r.vz * dt;
-    r.y = this.world.heightAt(r.x, r.z) + 0.1;
+    r.y = this.world.driveHeight(r.x, r.z, r.y) + 0.1;
     r.model.group.position.set(r.x, r.y, r.z); r.model.group.rotation.set(0, r.heading, 0);
     r.model.setBoost(false); r.model.setSteer(r.steerVisual);
     if (r.drifting) this.releaseDrift(r);
@@ -1194,7 +1194,7 @@ export class RaceSession {
       targetSpeed *= 1 - Math.min(0.44, bend * 0.4);
       targetSpeed *= 1 - Math.min(0.28, Math.abs(diff) * 0.36);
       // Off-road penalty if they cut a corner badly.
-      const sq = this.world.surfaceAt(r.x, r.z);
+      const sq = this.world.surfaceAt(r.x, r.z, r.y);
       if (!sq.onPavement) targetSpeed *= clamp(0.62 + r.def.stats.offroad * 0.035, 0.62, 0.86);
       // Gentle rubber band keeps the pack close and the race exciting.
       const gapMeters = (p.progress - r.progress) * avgLeg;
@@ -1209,7 +1209,7 @@ export class RaceSession {
       if (aiWall.hit) { r.x += aiWall.nx * aiWall.depth; r.z += aiWall.nz * aiWall.depth; }
       r.vF = r.speed; r.vx = fx * r.speed; r.vz = fz * r.speed;
       r.legDist += r.speed * dt;
-      r.y = this.world.heightAt(r.x, r.z) + 0.1;
+      r.y = this.world.driveHeight(r.x, r.z, r.y) + 0.1;
       r.wheelSpin += (r.speed / KART_WHEEL_R) * dt;
       r.model.group.position.set(r.x, r.y, r.z); r.model.group.rotation.set(0, r.heading, 0);
       r.model.setSpin(r.wheelSpin); r.model.setSteer(clamp(diff * 0.9, -0.42, 0.42));
@@ -1243,7 +1243,7 @@ export class RaceSession {
     r.speed = Math.max(0, r.speed - 8 * dt);
     const fx = Math.sin(r.heading), fz = Math.cos(r.heading);
     r.x += fx * r.speed * dt; r.z += fz * r.speed * dt;
-    r.y = this.world.heightAt(r.x, r.z) + 0.1;
+    r.y = this.world.driveHeight(r.x, r.z, r.y) + 0.1;
     r.wheelSpin += (r.speed / KART_WHEEL_R) * dt;
     r.model.group.position.set(r.x, r.y, r.z); r.model.group.rotation.set(0, r.heading, 0);
     r.model.setSpin(r.wheelSpin); r.model.setSteer(0); r.model.setLean(0, 0.02); r.model.setBoost(false);
@@ -1281,7 +1281,7 @@ export class RaceSession {
     let dx = p.x + Math.sin(h) * horiz;
     let dz = p.z + Math.cos(h) * horiz;
     let dy = p.y + 0.85 + Math.sin(this.orbit.pitch) * this.orbit.dist;
-    const minY = this.world.heightAt(dx, dz) + 0.9;
+    const minY = this.world.driveHeight(dx, dz, p.y) + 0.9;
     if (dy < minY) dy = minY;
     // Slight look-ahead in the direction of travel.
     const fx = Math.sin(p.heading), fz = Math.cos(p.heading);

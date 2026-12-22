@@ -72,6 +72,9 @@ export class RoadGraph {
   private adj: AdjEdge[][] = [];
   private roadClass: string[] = [];
   private roadNodes: number[][] = [];
+  /** True when a node sits on an interstate mainline or any limited-access road. */
+  private nodeMainline: boolean[] = [];
+  private nodeLimited: boolean[] = [];
   private routeCache = new Map<string, RouteLeg | null>();
 
   constructor(data: MapData) {
@@ -83,6 +86,9 @@ export class RoadGraph {
       let prev = -1;
       for (const pt of road[10]) {
         const id = this.ensureNode(pt[1], pt[0]);
+        const cls = road[2];
+        if (cls === 'motorway' || cls === 'trunk') this.nodeMainline[id] = true;
+        if (cls === 'motorway' || cls === 'trunk' || cls === 'motorway_link' || cls === 'trunk_link') this.nodeLimited[id] = true;
         nodes.push(id);
         if (prev >= 0 && prev !== id) {
           const a = this.nodeLL[prev], b = this.nodeLL[id];
@@ -147,6 +153,9 @@ export class RoadGraph {
     }
     pairs.sort((x, y) => x.d - y.d);
     for (const pr of pairs) {
+      // Never join an interstate mainline node to a ground street. A highway connects only
+      // through its own mapped ramps, so the only way off the interstate is an off ramp.
+      if ((this.nodeMainline[pr.a] && !this.nodeLimited[pr.b]) || (this.nodeMainline[pr.b] && !this.nodeLimited[pr.a])) continue;
       const ra = find(pr.a), rb = find(pr.b);
       if (ra === rb) continue;
       parent[ra] = rb;
@@ -156,68 +165,6 @@ export class RoadGraph {
       this.adj[pr.b].push({ to: pr.a, w, road: -1 });
     }
 
-    // Any street piece that is still cut off (for example a road that OSM leaves 80 m away
-    // from the next street) gets one link to the nearest road point, so pins there still work.
-    const ISOLATED_GAP = 150;
-    const nodes = this.nodeLL;
-    for (let guard = 0; guard < 16; guard++) {
-      const mainRoot = find(0);
-      const sizes = new Map<number, number>();
-      for (let i = 0; i < n; i++) { const r = find(i); sizes.set(r, (sizes.get(r) || 0) + 1); }
-      const small: number[] = [];
-      for (let i = 0; i < n; i++) {
-        const r = find(i);
-        if (r !== mainRoot && (sizes.get(r) || 0) <= 300) small.push(i);
-      }
-      if (!small.length) break;
-      let best: { d: number; u: number; ri: number; k: number } | null = null;
-      for (const i of small) {
-        const p = nodes[i];
-        const px = p.lng * LON_M, pz = p.lat * LAT_M;
-        const root = find(i);
-        for (let ri = 0; ri < this.data.roads.length; ri++) {
-          const rnodes = this.roadNodes[ri];
-          if (!rnodes.length || find(rnodes[0]) === root) continue;
-          const pts = this.data.roads[ri][10];
-          for (let k = 0; k < pts.length - 1; k++) {
-            const ax = pts[k][0] * LON_M, az = pts[k][1] * LAT_M;
-            const bx = pts[k + 1][0] * LON_M, bz = pts[k + 1][1] * LAT_M;
-            const dx = bx - ax, dz = bz - az;
-            const l2 = dx * dx + dz * dz;
-            let t = l2 > 1e-9 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            const d = Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
-            if (d <= ISOLATED_GAP && (!best || d < best.d)) best = { d, u: i, ri, k };
-          }
-        }
-      }
-      if (!best) break;
-      const { u, ri, k } = best;
-      const pts = this.data.roads[ri][10];
-      const ax = pts[k][0] * LON_M, az = pts[k][1] * LAT_M;
-      const dx = (pts[k + 1][0] - pts[k][0]) * LON_M, dz = (pts[k + 1][1] - pts[k][1]) * LAT_M;
-      const p = nodes[u];
-      const px = p.lng * LON_M, pz = p.lat * LAT_M;
-      const l2 = dx * dx + dz * dz;
-      let t = l2 > 1e-9 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const wLL: LL = { lat: (az + dz * t) / LAT_M, lng: (ax + dx * t) / LON_M };
-      const wId = this.nodeLL.length;
-      this.nodeLL.push(wLL);
-      this.adj.push([]);
-      const pNode = this.roadNodes[ri][k], qNode = this.roadNodes[ri][k + 1];
-      const bias = ROUTE_BIAS[this.roadClass[ri]] ?? 1;
-      const addEdge = (aId: number, bId: number, w: number, road: number) => {
-        this.adj[aId].push({ to: bId, w, road });
-        this.adj[bId].push({ to: aId, w, road });
-      };
-      if (pNode !== qNode) {
-        addEdge(wId, pNode, dist(wLL, this.nodeLL[pNode]) / bias, ri);
-        addEdge(wId, qNode, dist(wLL, this.nodeLL[qNode]) / bias, ri);
-      }
-      addEdge(wId, u, best.d * 8 + 400, -1);
-      parent[find(u)] = find(pNode);
-    }
   }
 
   private ensureNode(lat: number, lng: number): number {
@@ -228,6 +175,8 @@ export class RoadGraph {
       this.nodeKey.set(key, id);
       this.nodeLL.push({ lat, lng });
       this.adj.push([]);
+      this.nodeMainline.push(false);
+      this.nodeLimited.push(false);
     }
     return id;
   }

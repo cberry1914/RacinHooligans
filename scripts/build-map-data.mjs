@@ -24,11 +24,19 @@ async function ensureXml() {
   fs.writeFileSync(CACHE_XML, await res.text());
 }
 
+let oldData = null;
+try { oldData = JSON.parse(fs.readFileSync(OUT, 'utf8')); } catch { /* first build */ }
+
 async function fetchElevation(rows, cols) {
   const cache = path.join(ROOT, 'scripts', '.cache', 'elevation-15x19.json');
   if (fs.existsSync(cache)) {
     const cached = JSON.parse(fs.readFileSync(cache, 'utf8'));
     if (cached.rows === rows && cached.cols === cols) return cached;
+  }
+  if (oldData?.elevation && oldData.elevation.rows === rows && oldData.elevation.cols === cols) {
+    fs.mkdirSync(path.dirname(cache), { recursive: true });
+    fs.writeFileSync(cache, JSON.stringify(oldData.elevation));
+    return oldData.elevation;
   }
   const lats = [], lons = [];
   for (let r = 0; r < rows; r++) {
@@ -268,6 +276,63 @@ function buildingStyle(t, height, type) {
   return 'brick';
 }
 
+// Joins open OSM way pieces into closed rings (for multipolygon buildings and areas).
+function joinRings(wayIds, wayById, nodes) {
+  const segs = [];
+  for (const id of wayIds) {
+    const w = wayById.get(String(id));
+    if (!w) continue;
+    const pts = (w.nd || []).map((nd) => nodes.get(nd.ref)).filter(Boolean).map((p) => [p[0], p[1]]);
+    if (pts.length >= 2) segs.push(pts);
+  }
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
+  const rings = [];
+  while (segs.length) {
+    let cur = segs.shift();
+    let guard = 0;
+    while (cur.length && guard++ < 5000) {
+      const b = cur[cur.length - 1];
+      if (same(cur[0], b) && cur.length >= 4) { rings.push(cur); break; }
+      let found = -1, rev = false;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i], s0 = s[0], s1 = s[s.length - 1];
+        if (same(s0, b)) { found = i; break; }
+        if (same(s1, b)) { found = i; rev = true; break; }
+      }
+      if (found < 0) break;
+      let s = segs.splice(found, 1)[0];
+      if (rev) s = s.slice().reverse();
+      cur = cur.concat(s.slice(1));
+    }
+  }
+  return rings;
+}
+
+// Clips a long canal or river line to the demo zone rectangle.
+function clipLineToBox(pts, pad = 0.002) {
+  const w = BBOX.west - pad, e = BBOX.east + pad, s = BBOX.south - pad, n = BBOX.north + pad;
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    let [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dy = y1 - y0;
+    const clip = (p, q) => {
+      if (p === 0) return q >= 0;
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+      return true;
+    };
+    const ok = clip(-dx, x0 - w) && clip(dx, e - x0) && clip(-dy, y0 - s) && clip(dy, n - y0);
+    if (!ok) continue;
+    const a = [round(x0 + dx * t0), round(y0 + dy * t0)];
+    const b = [round(x0 + dx * t1), round(y0 + dy * t1)];
+    if (out.length && out[out.length - 1][0] === a[0] && out[out.length - 1][1] === a[1]) out.push(b);
+    else out.push(a, b);
+  }
+  return out;
+}
+
 function areaKind(t) {
   const all = `${t.landuse || ''} ${t.leisure || ''} ${t.amenity || ''} ${t.natural || ''} ${t.water || ''} ${t.name || ''}`.toLowerCase();
   if (t.amenity === 'parking' || t.parking) return 'parking';
@@ -297,8 +362,10 @@ async function main() {
     nodes.set(n.id, [round(+n.lon), round(+n.lat)]);
   }
 
-  const roads = [], buildings = [], areas = [], signals = [];
+  const roads = [], buildings = [], areas = [], signals = [], waterways = [];
   let skippedSmall = 0;
+  const wayById = new Map();
+  for (const w of osm.way || []) wayById.set(String(w.id), w);
 
   for (const n of osm.node || []) {
     const t = getTags(n.tag);
@@ -330,6 +397,17 @@ async function main() {
       continue;
     }
 
+    // Linear waterways: canals and named rivers. Tampa Bypass Canal runs along the east side.
+    if (t.waterway && ['canal', 'river', 'stream'].includes(t.waterway) && t.tunnel !== 'yes') {
+      if (t.waterway !== 'canal' && !t.name) continue;
+      const line = clipLineToBox(rawPts.map((p) => [p[0], p[1]]));
+      if (line.length >= 2) {
+        const width = t.waterway === 'canal' ? 26 : t.waterway === 'river' ? 22 : 6;
+        waterways.push([t.name || '', width, line]);
+      }
+      continue;
+    }
+
     // Closed polygons for areas and buildings.
     const closed = rawPts.length >= 4 && rawPts[0][0] === rawPts[rawPts.length - 1][0] && rawPts[0][1] === rawPts[rawPts.length - 1][1];
     if (!closed) continue;
@@ -352,8 +430,39 @@ async function main() {
       if (pts.length < 3) continue;
       const area = metersArea(pts);
       const minArea = kind === 'parking' ? 90 : kind === 'residential' ? 2500 : 180;
-      if (area < minArea || area > 900000) continue;
+      // Named landmarks (for example the Florida State Fairgrounds) may be larger than a city block.
+      const maxArea = t.name ? 3000000 : 900000;
+      if (area < minArea || area > maxArea) continue;
       areas.push([Number(w.id), t.name || '', kind, pts]);
+    }
+  }
+
+  // OSM relations: multipolygon buildings and land areas (for example hotel blocks).
+  for (const r of osm.relation || []) {
+    const t = getTags(r.tag);
+    if (t.type !== 'multipolygon' && t.type !== 'building') continue;
+    if (!t.building && !t['building:part'] && !areaKind(t)) continue;
+    const outer = (r.member || []).filter((m) => m.type === 'way' && (m.role === 'outer' || m.role === '' || !m.role)).map((m) => m.ref);
+    if (!outer.length) continue;
+    for (const ring of joinRings(outer, wayById, nodes)) {
+      const pts = cleanClosed(ring.map((p) => [round(p[0]), round(p[1])]));
+      if (pts.length < 3) continue;
+      const area = metersArea(pts);
+      if (area < 18) continue;
+      if (t.building || t['building:part']) {
+        if (area > 120000) continue;
+        const type = String(t.building || t['building:part'] || 'yes');
+        const height = buildingHeight(t, type);
+        const style = buildingStyle(t, height, type);
+        buildings.push([Number(r.id), t.name || '', type, style, height, pts]);
+      } else {
+        const kind = areaKind(t);
+        if (!kind) continue;
+        const minArea = kind === 'parking' ? 90 : kind === 'residential' ? 2500 : 180;
+        const maxArea = t.name ? 3000000 : 900000;
+        if (area < minArea || area > maxArea) continue;
+        areas.push([Number(r.id), t.name || '', kind, pts]);
+      }
     }
   }
 
@@ -367,8 +476,13 @@ async function main() {
 
   console.log('Downloading real elevation grid...');
   const elevation = await fetchElevation(15, 19);
-  const overpass = await fetchProps();
-  const props = collectProps(overpass.elements || []);
+  let overpass = { elements: [] };
+  try { overpass = await fetchProps(); } catch { /* keep the cached props below */ }
+  let props = collectProps(overpass.elements || []);
+  if (!props.length && Array.isArray(oldData?.props)) {
+    console.log('Keeping the existing street props from the last build.');
+    props = oldData.props;
+  }
 
   const data = {
     meta: {
@@ -380,11 +494,12 @@ async function main() {
       sources: [
         '© OpenStreetMap contributors (ODbL)', 'Elevation: Copernicus DEM via Open-Meteo',
         'Traffic signals, trees, street lamps and traffic calming: OpenStreetMap via Overpass API',
+        'Lakes, canals, parks, cemeteries and landmark areas: OpenStreetMap',
       ],
       widthNote: 'Road width comes from mapped lane counts (3.6 m arterial lanes, 3.0-3.4 m local lanes) plus a curb/shoulder allowance.',
     },
     elevation,
-    roads, buildings, areas: filteredAreas, signals, props,
+    roads, buildings, areas: filteredAreas, signals, props, waterways,
   };
 
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
@@ -399,7 +514,7 @@ async function main() {
   console.log(`Wrote ${path.relative(ROOT, OUT)} (${(size / 1024 / 1024).toFixed(2)} MB)`);
   const propKinds = { oak: 0, palm: 0, lamp: 0, hump: 0 };
   for (const p of props) propKinds[['oak', 'palm', 'lamp', 'hump'][p[0]]]++;
-  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, areas: filteredAreas.length, kinds, signals: signals.length, props: propKinds, skippedSmall });
+  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, areas: filteredAreas.length, kinds, signals: signals.length, props: propKinds, waterways: waterways.length, skippedSmall });
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });

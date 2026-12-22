@@ -42,6 +42,13 @@ interface RoadCondition { discolor: number; construction: boolean; potholeRate: 
 
 interface RoadSeg {
   ax: number; az: number; bx: number; bz: number; hw: number; roadIndex: number; major: boolean;
+  /** Height of this road above the ground in metres. Zero for normal streets. */
+  off: number;
+}
+
+/** One deck segment of a raised interstate or ramp, for deck height lookups. */
+interface ElevSeg {
+  ax: number; az: number; bx: number; bz: number; offA: number; offB: number; hw: number;
 }
 
 /** Wall line along a route leg that uses an interstate or ramp. Karts must stay between the walls. */
@@ -121,6 +128,10 @@ class GeoBuilder {
 }
 
 const TAU = Math.PI * 2.14;
+/** Height of an interstate deck above the ground, in metres. */
+const DECK_HEIGHT = 6.5;
+/** Length over which a ramp climbs from the ground to the interstate deck. */
+const RAMP_TAPER = 95;
 
 // Terrain mesh grid. The kart, roads and props use the same triangle heights as this mesh.
 const TERRAIN_SEG_X = 200;
@@ -234,7 +245,7 @@ export class RaceWorld {
   sky: THREE.Mesh;
   hotspots: THREE.Sprite[] = [];
   startGate: THREE.Group | null = null;
-  /** Number of fill-in buildings added along the streets for this track. */
+  /** Number of generated fill-in buildings. Always 0 now: only mapped buildings are built. */
   infillBuildings = 0;
   sceneryNear = 700;
 
@@ -261,6 +272,10 @@ export class RaceWorld {
   private barriers: BarrierSeg[] = [];
   private barrierGrid = new Map<string, BarrierSeg[]>();
   private barrierCell = 16;
+  /** Raised road plan: offsets per dense point for each interstate and ramp. */
+  private roadElev = new Map<number, { dense: Vec2[]; offs: number[]; hw: number }>();
+  private elevGrid = new Map<string, ElevSeg[]>();
+  private elevCell = 32;
   private carCount = 0;
   private routeSamples: Vec2[] = [];
   private routeMats: THREE.MeshBasicMaterial[] = [];
@@ -291,6 +306,7 @@ export class RaceWorld {
     for (let i = 0; i < data.roads.length; i++) this.roadConditions.push(roadCondition(data.roads[i]));
     for (const pin of track.pins) this.pinWorld.push(project(pin.lat, pin.lng));
     this.sampleRoute();
+    this.buildElevPlan();
 
     this.scene.background = new THREE.Color(0x9bbbd4);
     this.scene.fog = new THREE.FogExp2(0xcfdde4, 0.00042);
@@ -383,6 +399,122 @@ export class RaceWorld {
       if (dx * dx + dz * dz <= r2) return true;
     }
     return false;
+  }
+
+  // ---------------------------------------------------------------- raised interstates
+  /** Plans the deck height of every interstate mainline and ramp before the world is drawn. */
+  private buildElevPlan() {
+    const mainLines: Vec2[][] = [];
+    for (const road of this.data.roads) {
+      const cls = road[2];
+      if (cls !== 'motorway' && cls !== 'trunk') continue;
+      const pts = road[10].map((p) => projectLngLat(p));
+      if (pts.length >= 2) mainLines.push(pts);
+    }
+    const distToMain = (x: number, z: number): number => {
+      let best = Infinity;
+      for (const line of mainLines) {
+        for (let i = 1; i < line.length; i++) {
+          const q = nearestOnSegment(x, z, line[i - 1].x, line[i - 1].z, line[i].x, line[i].z);
+          if (q.d2 < best) best = q.d2;
+        }
+      }
+      return Math.sqrt(best);
+    };
+    for (let ri = 0; ri < this.data.roads.length; ri++) {
+      const road = this.data.roads[ri];
+      const cls = road[2];
+      const main = cls === 'motorway' || cls === 'trunk';
+      const ramp = cls === 'motorway_link' || cls === 'trunk_link';
+      if (!main && !ramp) continue;
+      const raw = road[10].map((p) => projectLngLat(p));
+      if (raw.length < 2) continue;
+      const dense = densify(raw, 3);
+      // The mainline sits at full deck height. A ramp starts at deck height near the mainline
+      // and slopes down to the ground street at its far end.
+      const offs = dense.map((p) => main ? DECK_HEIGHT : DECK_HEIGHT * clamp(1 - distToMain(p.x, p.z) / RAMP_TAPER, 0, 1));
+      const hw = raceRoadWidth(road[3]) / 2;
+      this.roadElev.set(ri, { dense, offs, hw });
+    }
+  }
+
+  /** Nearest raised deck under (or beside) a point, if any. */
+  private deckInfo(x: number, z: number): { off: number; hw: number } | null {
+    const cx = Math.floor(x / this.elevCell), cz = Math.floor(z / this.elevCell);
+    const seen = new Set<ElevSeg>();
+    let best: { off: number; hw: number } | null = null;
+    let bestD = Infinity;
+    for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) {
+      const arr = this.elevGrid.get(`${ix},${iz}`);
+      if (!arr) continue;
+      for (const s of arr) {
+        if (seen.has(s)) continue;
+        seen.add(s);
+        const dx = s.bx - s.ax, dz = s.bz - s.az;
+        const l2 = dx * dx + dz * dz;
+        let t = l2 > 1e-9 ? ((x - s.ax) * dx + (z - s.az) * dz) / l2 : 0;
+        t = clamp(t, 0, 1);
+        const d = Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t));
+        if (d <= s.hw && d < bestD) {
+          bestD = d;
+          best = { off: s.offA + (s.offB - s.offA) * t, hw: s.hw };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Height of a raised road deck at this point, or 0 when the point is at ground level. */
+  elevOffsetAt(x: number, z: number): number {
+    const info = this.deckInfo(x, z);
+    return info && info.off > 0.04 ? info.off : 0;
+  }
+
+  /**
+   * Height a kart should ride at. The kart keeps the layer it is already on: a kart on a
+   * ground street passes under an interstate, and a kart on the deck stays on the deck.
+   */
+  driveHeight(x: number, z: number, y?: number): number {
+    const ground = this.heightAt(x, z);
+    const info = this.deckInfo(x, z);
+    if (!info || info.off < 0.05) return ground;
+    const deck = ground + info.off;
+    if (y == null) return deck;
+    return Math.abs(y - deck) <= Math.abs(y - ground) ? deck : ground;
+  }
+
+  /** Nearest road segment on the point's own road layer, using distance relative to road half width. */
+  private nearestSegNorm(x: number, z: number): RoadSeg | null {
+    let best: RoadSeg | null = null, bestNorm = Infinity;
+    for (const seg of this.segsNear(x, z)) {
+      const q = nearestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+      const lim = seg.hw + 0.35;
+      if (q.d2 > lim * lim) continue;
+      const norm = Math.sqrt(q.d2) / lim;
+      if (norm < bestNorm) { bestNorm = norm; best = seg; }
+    }
+    return best;
+  }
+
+  /** Deck offset for a pin or gate that sits on its own road (zero on normal streets). */
+  private pointRoadOffset(x: number, z: number): number {
+    const seg = this.nearestSegNorm(x, z);
+    if (!seg || seg.off < 0.05 || !this.isLimitedAccess(this.data.roads[seg.roadIndex][2])) return 0;
+    return this.elevOffsetAt(x, z);
+  }
+
+  /** True when most of a route leg follows an interstate or ramp. */
+  private legIsElevated(dense: Vec2[]): boolean {
+    if (dense.length < 2) return false;
+    const step = Math.max(1, Math.floor(dense.length / 24));
+    let hits = 0, count = 0;
+    for (let i = 0; i < dense.length; i += step) {
+      const p = dense[i];
+      const seg = this.nearestSegNorm(p.x, p.z);
+      count++;
+      if (seg && seg.off > 0.2 && this.isLimitedAccess(this.data.roads[seg.roadIndex][2])) hits++;
+    }
+    return count > 0 && hits * 2 >= count;
   }
 
   // ---------------------------------------------------------------- lights / sky
@@ -536,6 +668,15 @@ export class RaceWorld {
         ], [0, 1, 0]);
       }
     }
+    // Real canals and rivers from OpenStreetMap (for example the Tampa Bypass Canal).
+    for (const w of this.data.waterways || []) {
+      const pts = w[2].map((p) => project(p[0], p[1]));
+      if (pts.length < 2) continue;
+      const dense = densify(pts, 4);
+      const frames = this.ribbonFrames(dense);
+      const half = Math.max(2.5, w[1] / 2);
+      this.addStrip(builders.water, frames, dense, half, -half, 0.042, 14);
+    }
     const add = (builder: GeoBuilder, mat: THREE.Material, shadows = false) => {
       if (builder.empty) return;
       const mesh = new THREE.Mesh(builder.build(), mat);
@@ -571,18 +712,19 @@ export class RaceWorld {
     return frames;
   }
 
-  private addStrip(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offLeft: number, offRight: number, lift: number, vScale: number, filter?: (i: number) => boolean) {
+  private addStrip(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offLeft: number, offRight: number, lift: number, vScale: number, filter?: (i: number) => boolean, yOffs?: number[]) {
     if (pts.length < 2) return;
     // Split wide strips across their width too, so the surface follows the terrain under the whole road.
     const cols = Math.max(1, Math.ceil(Math.abs(offLeft - offRight) / 4));
     const grid: P3[][] = [];
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i], f = frames[i];
+      const yo = yOffs ? yOffs[i] || 0 : 0;
       const row: P3[] = [];
       for (let c = 0; c <= cols; c++) {
         const off = offLeft + (offRight - offLeft) * (c / cols);
         const x = p.x + f.nx * off * f.mit, z = p.z + f.nz * off * f.mit;
-        row.push([x, this.heightAt(x, z) + lift, z]);
+        row.push([x, this.heightAt(x, z) + lift + yo, z]);
       }
       grid.push(row);
     }
@@ -601,7 +743,7 @@ export class RaceWorld {
   }
 
   /** Dashed white lane divider along a road at a lateral offset from the centreline. */
-  private addDashedLine(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offset: number, lift: number, width: number, dash: number, gap: number) {
+  private addDashedLine(b: GeoBuilder, frames: ReturnType<RaceWorld['ribbonFrames']>, pts: Vec2[], offset: number, lift: number, width: number, dash: number, gap: number, yOffs?: number[]) {
     const period = dash + gap;
     const hw2 = width / 2;
     let dist = 0;
@@ -624,7 +766,9 @@ export class RaceWorld {
           const mit = f0.mit + (f1.mit - f0.mit) * t;
           const cx = px + nx * offset * mit, cz = pz + nz * offset * mit;
           const lx = cx + nx * hw2, lz = cz + nz * hw2, rx = cx - nx * hw2, rz = cz - nz * hw2;
-          return { lx, lz, ly: this.heightAt(lx, lz) + lift, rx, rz, ry: this.heightAt(rx, rz) + lift };
+          const y0 = yOffs ? yOffs[i - 1] || 0 : 0, y1 = yOffs ? yOffs[i] || 0 : 0;
+          const yo = y0 + (y1 - y0) * t;
+          return { lx, lz, ly: this.heightAt(lx, lz) + lift + yo, rx, rz, ry: this.heightAt(rx, rz) + lift + yo };
         };
         const A = build((s - dist) / segLen), B = build((s1 - dist) / segLen);
         b.quad([A.lx, A.ly, A.lz], [B.lx, B.ly, B.lz], [B.rx, B.ry, B.rz], [A.rx, A.ry, A.rz],
@@ -641,6 +785,9 @@ export class RaceWorld {
     };
     const sidewalkB = new GeoBuilder();
     const yellowB = new GeoBuilder(), whiteB = new GeoBuilder();
+    const deckB = new GeoBuilder();
+    const deckBarriers: { x: number; y: number; z: number; yaw: number; len: number }[] = [];
+    const deckPillars: { x: number; y: number; z: number; h: number }[] = [];
     const corridorRadius = this.sceneryNear + 130;
     this.corridor = new Uint8Array(this.data.roads.length);
 
@@ -665,15 +812,19 @@ export class RaceWorld {
       const frames = this.ribbonFrames(densePts);
       pts.length = 0; pts.push(...densePts);
       const hw = this.roadWidth(ri) / 2;
+      const elev = this.roadElev.get(ri);
+      const yOffs = elev ? elev.offs : undefined;
+      const deckHw = elev ? hw + 0.8 : hw;
       const vScale = surface === 'concrete' ? 12 : surface === 'dirt' || surface === 'gravel' ? 8 : 14;
-      this.addStrip(roadBuilders[surface] || roadBuilders.asphalt, frames, pts, hw, -hw, 0.1, vScale);
+      this.addStrip(roadBuilders[surface] || roadBuilders.asphalt, frames, pts, deckHw, -deckHw, 0.1, vScale, undefined, yOffs);
 
       // Road surface segments for surface detection.
       const segs: RoadSeg[] = [];
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i];
         if (Math.hypot(b.x - a.x, b.z - a.z) < 0.05) continue;
-        const seg: RoadSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw, roadIndex: ri, major: road[6] === 1 };
+        const off = yOffs ? ((yOffs[i - 1] || 0) + (yOffs[i] || 0)) / 2 : 0;
+        const seg: RoadSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw, roadIndex: ri, major: road[6] === 1, off };
         segs.push(seg);
         const minX = Math.floor((Math.min(a.x, b.x) - hw - 2) / this.segCell), maxX = Math.floor((Math.max(a.x, b.x) + hw + 2) / this.segCell);
         const minZ = Math.floor((Math.min(a.z, b.z) - hw - 2) / this.segCell), maxZ = Math.floor((Math.max(a.z, b.z) + hw + 2) / this.segCell);
@@ -694,10 +845,10 @@ export class RaceWorld {
       // Center and edge markings.
       if (road[6] === 1 && hw >= 3.1 && surface === 'asphalt') {
         const isLink = road[2].endsWith('_link');
-        this.addStrip(yellowB, frames, pts, isLink ? 0.09 : 0.12, isLink ? -0.09 : -0.12, 0.118, 10);
+        this.addStrip(yellowB, frames, pts, isLink ? 0.09 : 0.12, isLink ? -0.09 : -0.12, 0.118, 10, undefined, yOffs);
         if (this.roadWidth(ri) >= 9.4) {
-          this.addStrip(whiteB, frames, pts, hw - 0.3, hw - 0.42, 0.118, 10);
-          this.addStrip(whiteB, frames, pts, -(hw - 0.3), -(hw - 0.42), 0.118, 10);
+          this.addStrip(whiteB, frames, pts, hw - 0.3, hw - 0.42, 0.118, 10, undefined, yOffs);
+          this.addStrip(whiteB, frames, pts, -(hw - 0.3), -(hw - 0.42), 0.118, 10, undefined, yOffs);
         }
         // Mapped lane count: draw dashed lane dividers so multi-lane roads read as multi-lane.
         const lanes = Math.max(1, Math.round(road[4] || 1));
@@ -706,8 +857,77 @@ export class RaceWorld {
           for (let li = 1; li < lanes; li++) {
             const off = (li - lanes / 2) * laneW;
             if (Math.abs(off) < 0.45) continue; // two-way centre line stays yellow
-            this.addDashedLine(whiteB, frames, pts, off, 0.118, 0.14, 3.0, 6.0);
+            this.addDashedLine(whiteB, frames, pts, off, 0.118, 0.14, 3.0, 6.0, yOffs);
           }
+        }
+      }
+
+      // Raised interstate and ramp deck: concrete sides, underside, edge barriers and pillars.
+      if (elev && yOffs) {
+        const n = pts.length;
+        for (let i = 1; i < n; i++) {
+          const o0 = yOffs[i - 1] || 0, o1 = yOffs[i] || 0;
+          if (Math.max(o0, o1) < 0.04) continue;
+          const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+          if (segLen < 0.05) continue;
+          const edge = (k: number, side: number) => {
+            const p = pts[k], f = frames[k], off = yOffs[k] || 0;
+            const x = p.x + f.nx * deckHw * side * f.mit, z = p.z + f.nz * deckHw * side * f.mit;
+            return { x, y: this.heightAt(x, z) + off + 0.1, z };
+          };
+          const L0 = edge(i - 1, -1), L1 = edge(i, -1), R0 = edge(i - 1, 1), R1 = edge(i, 1);
+          const thick = 0.85;
+          // Underside of the deck.
+          deckB.quad([L0.x, L0.y - thick, L0.z], [L1.x, L1.y - thick, L1.z], [R1.x, R1.y - thick, R1.z], [R0.x, R0.y - thick, R0.z],
+            [[0, 0], [0, 1], [1, 1], [1, 0]], [0, -1, 0]);
+          // Side faces.
+          deckB.quad([L0.x, L0.y, L0.z], [L1.x, L1.y, L1.z], [L1.x, L1.y - thick, L1.z], [L0.x, L0.y - thick, L0.z],
+            [[0, 0], [0, 1], [0.2, 1], [0.2, 0]]);
+          deckB.quad([R0.x, R0.y, R0.z], [R1.x, R1.y, R1.z], [R1.x, R1.y - thick, R1.z], [R0.x, R0.y - thick, R0.z],
+            [[0, 0], [0, 1], [0.2, 1], [0.2, 0]]);
+          // Concrete edge barriers on both sides of the deck.
+          const a = pts[i - 1], b = pts[i];
+          const tx = (b.x - a.x) / segLen, tz = (b.z - a.z) / segLen;
+          const nx = -tz, nz = tx;
+          const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+          const offMid = (o0 + o1) / 2;
+          const yaw = Math.atan2(tx, tz);
+          for (const side of [-1, 1]) {
+            const px = mx + nx * (hw + 0.45) * side, pz = mz + nz * (hw + 0.45) * side;
+            deckBarriers.push({ x: px, y: this.heightAt(px, pz) + offMid + 0.11, z: pz, yaw, len: segLen + 0.06 });
+          }
+          // Register this deck segment so karts and barriers can find its height.
+          if (Math.max(o0, o1) >= 0.05) {
+            const es: ElevSeg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, offA: o0, offB: o1, hw: hw + 0.5 };
+            const minX = Math.floor((Math.min(a.x, b.x) - hw - 1.5) / this.elevCell), maxX = Math.floor((Math.max(a.x, b.x) + hw + 1.5) / this.elevCell);
+            const minZ = Math.floor((Math.min(a.z, b.z) - hw - 1.5) / this.elevCell), maxZ = Math.floor((Math.max(a.z, b.z) + hw + 1.5) / this.elevCell);
+            for (let gx = minX; gx <= maxX; gx++) for (let gz = minZ; gz <= maxZ; gz++) {
+              const key = `${gx},${gz}`;
+              let arr = this.elevGrid.get(key);
+              if (!arr) { arr = []; this.elevGrid.set(key, arr); }
+              arr.push(es);
+            }
+          }
+        }
+        // Support pillars every 28 m under the deck.
+        let walked = 0, nextPillar = 16;
+        for (let i = 1; i < n; i++) {
+          const a = pts[i - 1], b = pts[i];
+          const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+          if (segLen < 0.05) continue;
+          while (nextPillar <= walked + segLen) {
+            const t = (nextPillar - walked) / segLen;
+            const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+            const off = (yOffs[i - 1] || 0) + ((yOffs[i] || 0) - (yOffs[i - 1] || 0)) * t;
+            if (off > 1.4) {
+              const gy = this.heightAt(x, z);
+              const h = off - 0.85;
+              deckPillars.push({ x, y: gy, z, h });
+              this.registerSolid(x, z, 0.9, 'Bridge pillar');
+            }
+            nextPillar += 28;
+          }
+          walked += segLen;
         }
       }
     }
@@ -740,6 +960,37 @@ export class RaceWorld {
     add(sidewalkB, new THREE.MeshStandardMaterial({ map: sidewalkTexture(), roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
     add(yellowB, new THREE.MeshBasicMaterial({ color: 0xe2b643, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }));
     add(whiteB, new THREE.MeshBasicMaterial({ color: 0xe9e7dc, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }));
+
+    if (!deckB.empty) {
+      const deckMat = new THREE.MeshStandardMaterial({ color: 0xb6b2a4, roughness: 0.93, side: THREE.DoubleSide });
+      const deck = new THREE.Mesh(deckB.build(), deckMat);
+      deck.receiveShadow = true; deck.castShadow = true;
+      this.scene.add(deck);
+    }
+    if (deckBarriers.length) {
+      const geo = new THREE.BoxGeometry(1, 1, 1); geo.translate(0, 0.5, 0);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xc4c0b2, roughness: 0.9 });
+      const mesh = new THREE.InstancedMesh(geo, mat, deckBarriers.length);
+      const dummy = new THREE.Object3D();
+      deckBarriers.forEach((b, i) => {
+        dummy.position.set(b.x, b.y, b.z); dummy.rotation.set(0, b.yaw, 0); dummy.scale.set(0.38, 0.95, b.len); dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
+    if (deckPillars.length) {
+      const geo = new THREE.BoxGeometry(1, 1, 1);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xa9a699, roughness: 0.95 });
+      const mesh = new THREE.InstancedMesh(geo, mat, deckPillars.length);
+      const dummy = new THREE.Object3D();
+      deckPillars.forEach((p, i) => {
+        dummy.position.set(p.x, p.y + p.h / 2, p.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1.15, p.h, 1.15); dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
   }
 
   private addCrosswalk(b: GeoBuilder, seg: RoadSeg, p: Vec2) {
@@ -960,9 +1211,10 @@ export class RaceWorld {
       return true;
     };
 
+    // No generated buildings. Only real OpenStreetMap footprints and Google Places blocks are built.
     const INFILL_RANGE = 420;
     const INFILL_CLASSES = new Set(['residential', 'living_street', 'unclassified', 'road', 'service', 'tertiary', 'secondary', 'primary']);
-    const MAX_INFILL = 1400;
+    const MAX_INFILL = 0;
     const marginX = this.terrainHalfW - 30, marginZ = this.terrainHalfD - 30;
     let infillCount = 0;
 
@@ -1330,6 +1582,8 @@ export class RaceWorld {
 
     for (let ri = 0; ri < this.data.roads.length; ri++) {
       if (!this.corridor[ri]) continue;
+      // Raised interstates stay smooth: no ground-level patches, potholes or cones on the deck.
+      if (this.roadElev.has(ri)) continue;
       const road = this.data.roads[ri];
       const cond = this.roadConditions[ri];
       const segs = this.roadSegsByIndex.get(ri);
@@ -1800,7 +2054,7 @@ export class RaceWorld {
   private buildPins() {
     for (let i = 0; i < this.pinWorld.length; i++) {
       const p = this.pinWorld[i];
-      const y = this.heightAt(p.x, p.z);
+      const y = this.heightAt(p.x, p.z) + this.pointRoadOffset(p.x, p.z);
       const group = new THREE.Group();
       group.position.set(p.x, 0, p.z);
       const beamMat = new THREE.MeshBasicMaterial({ color: 0x4dff8b, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
@@ -1834,6 +2088,7 @@ export class RaceWorld {
         const steps = Math.max(1, Math.ceil(len / 2.5));
         for (let k = 1; k <= steps; k++) dense.push({ x: a.x + (b.x - a.x) * (k / steps), z: a.z + (b.z - a.z) * (k / steps) });
       }
+      const elevated = this.legIsElevated(dense);
       const pts = roundPolyline(dense, 4.2);
       if (pts.length < 2) continue;
       const b = new GeoBuilder();
@@ -1849,7 +2104,8 @@ export class RaceWorld {
         const nx = -tz, nz = tx;
         const lx = p.x + nx * halfW, lz = p.z + nz * halfW;
         const rx = p.x - nx * halfW, rz = p.z - nz * halfW;
-        const ly = this.heightAt(lx, lz) + lift, ry = this.heightAt(rx, rz) + lift;
+        const yo = elevated ? this.elevOffsetAt(p.x, p.z) : 0;
+        const ly = this.heightAt(lx, lz) + lift + yo, ry = this.heightAt(rx, rz) + lift + yo;
         if (i > 0) {
           const segLen = Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
           const v0 = dist / vScale, v1 = (dist + segLen) / vScale;
@@ -1888,7 +2144,7 @@ export class RaceWorld {
     }
     if (tx === 0 && tz === 0) return;
     const nx = -tz, nz = tx;
-    const y = this.heightAt(p0.x, p0.z);
+    const y = this.heightAt(p0.x, p0.z) + this.pointRoadOffset(p0.x, p0.z);
     const group = new THREE.Group();
     group.position.set(p0.x, 0, p0.z);
     const halfW = 5.0;
@@ -1896,9 +2152,10 @@ export class RaceWorld {
     const pillarGeo = new THREE.CylinderGeometry(0.17, 0.22, 5.7, 10);
     const footMat = new THREE.MeshStandardMaterial({ color: 0xd8a435, roughness: 0.6 });
     const footGeo = new THREE.CylinderGeometry(0.5, 0.65, 0.35, 12);
+    const gateOff = this.pointRoadOffset(p0.x, p0.z);
     for (const side of [-1, 1]) {
       const px = p0.x + nx * halfW * side, pz = p0.z + nz * halfW * side;
-      const by = this.heightAt(px, pz);
+      const by = this.heightAt(px, pz) + gateOff;
       const pillar = new THREE.Mesh(pillarGeo, pillarMat);
       pillar.position.set(nx * halfW * side, by + 2.85, nz * halfW * side);
       pillar.castShadow = true;
@@ -1971,9 +2228,13 @@ export class RaceWorld {
           if (!arr) { arr = []; this.barrierGrid.set(key, arr); }
           arr.push(seg);
         }
-        for (const side of [-1, 1]) {
-          const ex = mid.x + nx * wallHw * side, ez = mid.z + nz * wallHw * side;
-          posts.push({ x: ex, y: this.heightAt(ex, ez), z: ez, yaw: Math.atan2(tx, tz), len: len + 0.1 });
+        // Raised sections already have a concrete barrier on the deck edge.
+        const deckOff = this.elevOffsetAt(mid.x, mid.z);
+        if (deckOff < 0.22) {
+          for (const side of [-1, 1]) {
+            const ex = mid.x + nx * wallHw * side, ez = mid.z + nz * wallHw * side;
+            posts.push({ x: ex, y: this.heightAt(ex, ez), z: ez, yaw: Math.atan2(tx, tz), len: len + 0.1 });
+          }
         }
       }
     }
@@ -2086,9 +2347,12 @@ export class RaceWorld {
     return out;
   }
 
-  surfaceAt(x: number, z: number): SurfaceQuery {
+  surfaceAt(x: number, z: number, y?: number): SurfaceQuery {
     let best: RoadSeg | null = null, bestD = Infinity;
+    const gy = y == null ? 0 : this.heightAt(x, z);
     for (const seg of this.segsNear(x, z)) {
+      // A kart at ground level under a raised interstate stays on the street below it.
+      if (y != null && seg.off > 0.6 && y < gy + seg.off * 0.55) continue;
       const q = nearestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
       const limit = seg.hw + 0.35;
       if (q.d2 <= limit * limit) {

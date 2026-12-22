@@ -26,7 +26,7 @@ interface MapBackend {
 interface BBox2 { x0: number; x1: number; z0: number; z1: number; }
 
 /** Longest allowed road distance between two pins placed one after the other. */
-const MAX_PIN_GAP = 100;
+const MAX_PIN_GAP = 500;
 /** Size of the Street View picture that sits on each pin in the map (640x640 is the API maximum). */
 const SV_PHOTO_W = 320;
 const SV_PHOTO_H = 200;
@@ -149,6 +149,7 @@ class CanvasMapBackend implements MapBackend {
   private zoneH: number;
 
   private areas: { poly: Vec2[]; bbox: BBox2; kind: string }[] = [];
+  private waterways: { pts: Vec2[]; width: number; name: string }[] = [];
   private buildings: { poly: Vec2[]; bbox: BBox2; area: number }[] = [];
   private roads: { cls: string; pts: Vec2[]; bbox: BBox2; width: number; name: string; label: { x: number; z: number; angle: number } | null; major: boolean; service: boolean }[] = [];
   private landmarks: { x: number; z: number; text: string; rank: number }[] = [];
@@ -179,6 +180,10 @@ class CanvasMapBackend implements MapBackend {
       if (a[3].length < 3) continue;
       const poly = a[3].map((p) => projectLngLat(p));
       this.areas.push({ poly, bbox: bboxOf(poly), kind });
+    }
+    for (const w of data.waterways || []) {
+      if (w[2].length < 2) continue;
+      this.waterways.push({ pts: w[2].map((p) => projectLngLat(p)), width: w[1], name: w[0] });
     }
     for (const bl of data.buildings) {
       const poly = bl[5].map((p) => projectLngLat(p));
@@ -467,6 +472,14 @@ class CanvasMapBackend implements MapBackend {
       if (b.x1 < xMin || b.x0 > xMax || b.z1 < zMin || b.z0 > zMax) continue;
       const color = AREA_FILL[a.kind]; if (!color) continue;
       ctx.fillStyle = color; fillPoly(a.poly); ctx.fill();
+    }
+    // Real canals and rivers.
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (const w of this.waterways) {
+      pathOf(w.pts);
+      ctx.strokeStyle = AREA_FILL.water;
+      ctx.lineWidth = Math.max(2, w.width * scale);
+      ctx.stroke();
     }
     // Buildings.
     ctx.fillStyle = '#27342e'; ctx.strokeStyle = 'rgba(210,228,217,0.09)'; ctx.lineWidth = 0.7;
@@ -862,7 +875,7 @@ export class TrackEditorScreen {
           <div class="editor-panel-head">
             <p class="eyebrow">TRACK LAB · 33610</p>
             <h2>${existing ? 'Edit route' : 'Draw a circuit'}</h2>
-            <p>Drop 3 to 20 pins on real roads. Each new pin must sit within <b>100 m</b> of the pin before it, measured along the road. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line. Pins show a Street View picture on the map; press <b>Compare</b> on a pin to look around that spot.</p>
+            <p>Drop 3 to 20 pins on real roads. Each new pin must sit within <b>${MAX_PIN_GAP} m</b> of the pin before it, measured along the road. Pin <b>S</b> is the start and finish. Reach every pin in order to complete a lap. Pins are checkpoints, not walls — cut through a parking lot to find a faster line. Pins show a Street View picture on the map; press <b>Compare</b> on a pin to look around that spot.</p>
           </div>
           <label class="field-label" for="ed-name">TRACK NAME</label>
           <input id="ed-name" class="text-input" maxlength="32" autocomplete="off" spellcheck="false" placeholder="e.g. Orient Avenue Shuffle" value="${esc(this.name)}" />
@@ -1190,7 +1203,7 @@ export class TrackEditorScreen {
         this.setMsg(`Too close to pin ${i === 0 ? 'S' : i + 1}. Leave at least 24 m between pins.`, 'error'); return;
       }
     }
-    // Keep the track tight: each new pin must follow the pin before it within 100 m of road.
+    // Each new pin must follow the pin before it within 500 m of real road.
     if (this.pins.length >= 1) {
       const prevIdx = this.pins.length - 1;
       const leg = this.graph.routeLeg(this.pins[prevIdx], p);

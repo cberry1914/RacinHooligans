@@ -67,11 +67,12 @@ Settings has separate tabs for **Controls**, **Audio** and **About 33610**. Musi
 - **Drive** starts at the home screen. Pick a racer, then pick a saved track. Track creation lives only in **Track Lab**, never inside a race.
 - **Racers** have different speed, acceleration, handling, weight and off-road stats. Each drives a simple black stick-figure driver.
 - **Tracks** shows built-in circuits plus your saved custom tracks. Rate a track from 1 to 5 stars and save it as a favorite. Best laps and race records are kept in this browser.
-- **Track Lab** lets you click roads inside the green 33610 zone to drop 3 to 20 pins. Each new pin must sit within 100 m of the pin before it, measured along the road, so the track stays tight. Pin 1 is the start/finish; visit every pin in order to complete a lap. Pins are checkpoints, not walls, so you can cut through parking lots and side roads. Find a shortcut that beats the standard pace and you earn a mini-boost at the pin. With a Google key, each pin shows a Street View picture on the map, and **Compare** opens Street View at that pin.
+- **Track Lab** lets you click roads inside the green 33610 zone to drop 3 to 20 pins. Each new pin must sit within 500 m of the pin before it, measured along the road, so the track stays tight. Pin 1 is the start/finish; visit every pin in order to complete a lap. Pins are checkpoints, not walls, so you can cut through parking lots and side roads. Find a shortcut that beats the standard pace and you earn a mini-boost at the pin. With a Google key, each pin shows a Street View picture on the map, and **Compare** opens Street View at that pin.
 
 ## Real data vs. game systems
 
-- **Roads, names, lane counts, road width, building footprints, land use, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL). Road width follows the mapped lane count: 3.6 m lanes on arterials, 3.0–3.4 m lanes on local streets, plus a curb or shoulder allowance. A mapped `width` tag wins over the lane estimate.
+- **Roads, names, lane counts, road width, building footprints, land use, lakes, canals, traffic signals:** OpenStreetMap (© OpenStreetMap contributors, ODbL). Road width follows the mapped lane count: 3.6 m lanes on arterials, 3.0–3.4 m lanes on local streets, plus a curb or shoulder allowance. A mapped `width` tag wins over the lane estimate. Only real mapped roads and buildings are built: there are no generated fill-in buildings or extra roads. Buildings come from OpenStreetMap footprints and places on Google Maps; lakes, Bellows Lake, the Tampa Bypass Canal and the Florida State Fairgrounds come from OpenStreetMap.
+- **Interstates:** I-4 is drawn as a raised concrete deck above the regular streets, with edge barriers, a support pillar row and concrete side faces. Ramps climb from ground streets up to the deck. A route on I-4 stays walled in: the only way on or off is a mapped ramp.
 - **Building names and uses near the built-in circuits:** cached Google Places data (`public/data/google-places-33610.json`), when the cache is filled with `npm run places` (see above).
 - **Real street objects:** mapped trees (oak-like and palm), street lamps, speed humps and parked cars in real parking lots. Trees, lamp posts and parked cars are solid: you can hit them. Speed humps give a small hop and cost a little speed.
 - **Terrain elevation:** Copernicus DEM samples via Open-Meteo. The renderer applies a 3× visual scale so slopes read at kart speed.
@@ -84,7 +85,7 @@ Bundled map data lives in `public/data/tampa33610.json` and covers roughly `-82.
 npm run data
 ```
 
-The script caches its OSM XML, elevation responses and Overpass street-object responses under `scripts/.cache/`. Street objects come from the Overpass API; if the download fails, the script keeps the generated trees and lamps. Google Street View is not used at build time: the live Street View compare panel and pin pictures load in Track Lab and need a Google Maps key (see above).
+The script caches its OSM XML, elevation responses and Overpass street-object responses under `scripts/.cache/`. Street objects come from the Overpass API; if the download fails, the script keeps the street objects from the last build. The script also reads OSM multipolygon relations (for example hotel buildings) and linear canals, and keeps large named landmarks such as the Florida State Fairgrounds. Google Street View is not used at build time: the live Street View compare panel and pin pictures load in Track Lab and need a Google Maps key (see above).
 
 ## Project layout
 

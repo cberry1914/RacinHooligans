@@ -32,6 +32,9 @@ export type AreaKind = 'parking' | 'water' | 'event' | 'cemetery' | 'recreation'
 /** Real street object from OpenStreetMap. kind: 0 oak-like tree, 1 palm, 2 street lamp, 3 speed hump. */
 export type PropTuple = [number, number, number, number]; // [kind, lng, lat, aux]
 
+/** Real linear waterway from OpenStreetMap: [name, width in metres, line points]. */
+export type WaterwayTuple = [string, number, LngLat[]];
+
 export interface MapData {
   meta: {
     area: string; city: string; title: string; generated: string;
@@ -45,6 +48,7 @@ export interface MapData {
   areas: AreaTuple[];
   signals: LngLat[];
   props?: PropTuple[];
+  waterways?: WaterwayTuple[];
 }
 
 export interface Pin extends LL {
