@@ -406,7 +406,8 @@ function trackThumb(track: Track): string {
   const bw = Math.max(200, maxX - minX + padM * 2), bh = Math.max(160, maxZ - minZ + padM * 2);
   const scale = Math.min(W / bw, H / bh);
   const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
-  const sx = (x: number) => (x - cx) * scale + W / 2;
+  // World x grows to the west, so flip x to keep east on the right (north up).
+  const sx = (x: number) => -(x - cx) * scale + W / 2;
   const sy = (z: number) => -(z - cz) * scale + H / 2;
 
   const bg = ctx.createLinearGradient(0, 0, W, H);

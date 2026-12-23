@@ -208,6 +208,89 @@ function roundPolyline(pts: Vec2[], radius: number): Vec2[] {
   return out;
 }
 
+interface TypedBuilding {
+  pts: Vec2[]; c: Vec2; base: number; height: number; kind: string; obb: OBB; area: number;
+}
+
+interface OBB { cx: number; cz: number; ax: number; az: number; len: number; wid: number; }
+
+/** Smallest rectangle around a footprint: centre, long-axis unit vector and side lengths. */
+function orientedOBB(pts: Vec2[]): OBB {
+  let best: OBB = { cx: 0, cz: 0, ax: 1, az: 0, len: 1, wid: 1 };
+  let bestArea = Infinity;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], q = pts[(i + 1) % n];
+    const ang = Math.atan2(q.z - p.z, q.x - p.x);
+    const ux = Math.cos(ang), uz = Math.sin(ang), vx = -uz, vz = ux;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const r of pts) {
+      const u = r.x * ux + r.z * uz, v = r.x * vx + r.z * vz;
+      if (u < minU) minU = u; if (u > maxU) maxU = u;
+      if (v < minV) minV = v; if (v > maxV) maxV = v;
+    }
+    const lu = maxU - minU, lv = maxV - minV;
+    const area = lu * lv;
+    if (area >= bestArea) continue;
+    bestArea = area;
+    const cu = (minU + maxU) / 2, cv = (minV + maxV) / 2;
+    const cx = cu * ux + cv * vx, cz = cu * uz + cv * vz;
+    if (lu >= lv) best = { cx, cz, ax: ux, az: uz, len: lu, wid: lv };
+    else best = { cx, cz, ax: vx, az: vz, len: lv, wid: lu };
+  }
+  return best;
+}
+
+/** Adds a yaw-rotated box to a geometry builder. */
+function addBox(b: GeoBuilder, cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, yaw = 0) {
+  const exx = Math.cos(yaw), exz = Math.sin(yaw), ezx = -Math.sin(yaw), ezz = Math.cos(yaw);
+  const hx = sx / 2, hy = sy / 2, hz = sz / 2;
+  const P = (a: number, c: number, y: number): P3 => [cx + exx * a + ezx * c, cy + y, cz + exz * a + ezz * c];
+  const q = (a: P3, b2: P3, c2: P3, d: P3, nx: number, ny: number, nz: number) =>
+    b.quad(a, b2, c2, d, [[0, 0], [1, 0], [1, 1], [0, 1]], [nx, ny, nz]);
+  q(P(-hx, hz, -hy), P(hx, hz, -hy), P(hx, hz, hy), P(-hx, hz, hy), ezx, 0, ezz);
+  q(P(hx, -hz, -hy), P(-hx, -hz, -hy), P(-hx, -hz, hy), P(hx, -hz, hy), -ezx, 0, -ezz);
+  q(P(hx, hz, -hy), P(hx, -hz, -hy), P(hx, -hz, hy), P(hx, hz, hy), exx, 0, exz);
+  q(P(-hx, -hz, -hy), P(-hx, hz, -hy), P(-hx, hz, hy), P(-hx, -hz, hy), -exx, 0, -exz);
+  q(P(-hx, -hz, hy), P(hx, -hz, hy), P(hx, hz, hy), P(-hx, hz, hy), 0, 1, 0);
+  q(P(-hx, hz, -hy), P(hx, hz, -hy), P(hx, -hz, -hy), P(-hx, -hz, -hy), 0, -1, 0);
+}
+
+/** Pitched gable roof over a footprint's bounding rectangle. */
+function addGableRoof(pitched: GeoBuilder, gable: GeoBuilder, obb: OBB, baseY: number, wallH: number, rise: number) {
+  const { cx, cz, ax, az, len, wid } = obb;
+  const px = -az, pz = ax;
+  const ov = 0.35, L = len / 2 + ov, W = wid / 2 + ov;
+  const P = (a: number, c: number, y: number): P3 => [cx + ax * a + px * c, y, cz + az * a + pz * c];
+  const ry = baseY + wallH, top = ry + rise;
+  const A = P(L, W, ry), B = P(-L, W, ry), C = P(-L, -W, ry), D = P(L, -W, ry), R1 = P(L, 0, top), R2 = P(-L, 0, top);
+  const s = Math.hypot(rise, W) || 1;
+  const n1: P3 = [px * rise / s, W / s, pz * rise / s];
+  const n2: P3 = [-px * rise / s, W / s, -pz * rise / s];
+  const uv = (p: P3): [number, number] => [(p[0] + p[2]) / 3, Math.hypot(p[0] - (cx + ax * L), p[2] - (cz + az * L)) / 3];
+  pitched.quad(A, B, R2, R1, [uv(A), uv(B), uv(R2), uv(R1)], n1);
+  pitched.quad(C, D, R1, R2, [uv(C), uv(D), uv(R1), uv(R2)], n2);
+  gable.tri(A, D, R1, [uv(A), uv(D), uv(R1)], [ax, 0, az]);
+  gable.tri(C, B, R2, [uv(C), uv(B), uv(R2)], [-ax, 0, -az]);
+}
+
+/** Fallback classifier for older map data with no kind field. */
+function inferBuildingKind(name: string, type: string, height: number, area: number): string {
+  const n = name.toLowerCase(), t = type.toLowerCase();
+  if (/^(shell|chevron|exxon|bp|citgo|sunoco|marathon|mobil|circle k|racetrac|wawa|7-eleven)\b/.test(n)) return 'gas';
+  if (/church|cathedral|chapel|mosque|synagogue|temple/.test(n + ' ' + t)) return 'church';
+  if (/school|academy|college|university/.test(n + ' ' + t)) return 'school';
+  if (/dealership|dealer|auto sales|motors\b/.test(n)) return 'dealership';
+  if (/hotel|inn\b|motel|suites|resort|casino/.test(n)) return 'hotel';
+  if (/plaza|shopping|mall|walmart|publix|supermarket/.test(n + ' ' + t)) return 'plaza';
+  if (/retail|commercial|office/.test(t) || height >= 14) return 'office';
+  if (/apartments|residential|dormitory/.test(t)) return 'apartment';
+  if (/industrial|warehouse|manufacture|factory|hangar|barn/.test(t)) return 'industrial';
+  if (/parking|garage/.test(t)) return 'garage';
+  if (/house|detached|bungalow|villa|farmhouse/.test(t) || (area < 260 && height <= 12)) return 'home';
+  return 'generic';
+}
+
 const SURFACE_BASE: Record<string, { label: string; grip: number; speedMul: number; drag: number }> = {
   asphalt: { label: 'Pavement', grip: 1.0, speedMul: 1.0, drag: 0 },
   concrete: { label: 'Concrete', grip: 0.97, speedMul: 0.99, drag: 0.01 },
@@ -261,6 +344,7 @@ export class RaceWorld {
   private parkingPolys: { poly: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
   private buildingGrid = new Map<string, BuildingBox[]>();
   private buildingCell = 56;
+  private typedBuildings: TypedBuilding[] = [];
   private potholes: Pothole[] = [];
   private potholeGrid = new Map<string, Pothole[]>();
   private potholeCell = 24;
@@ -301,8 +385,10 @@ export class RaceWorld {
     this.heightAt = (x, z) => this.sampleHeight(x, z);
 
     const b = data.meta.bbox;
-    const xw = project(b.north, b.west).x, xe = project(b.north, b.east).x;
-    const zs = project(b.south, ORIGIN.lon).z, zn = project(b.north, ORIGIN.lon).z;
+    const ax = project(b.north, b.west).x, bx = project(b.north, b.east).x;
+    const xw = Math.min(ax, bx), xe = Math.max(ax, bx);
+    const az = project(b.south, ORIGIN.lon).z, bz = project(b.north, ORIGIN.lon).z;
+    const zs = Math.min(az, bz), zn = Math.max(az, bz);
     this.worldCenter = { x: (xw + xe) / 2, z: (zs + zn) / 2 };
     this.terrainHalfW = (xe - xw) / 2;
     this.terrainHalfD = (zn - zs) / 2;
@@ -324,6 +410,7 @@ export class RaceWorld {
     this.buildAreas();
     this.buildRoads();
     this.buildBuildings();
+    this.buildGeneratedParking();
     this.collectStreetProps();
     this.buildPotholesAndPatches();
     this.buildSpeedHumps();
@@ -440,18 +527,64 @@ export class RaceWorld {
       return Math.sqrt(best2);
     };
 
-    // Join ramp ends that touch (OSM splits ramps into short ways).
-    const nEnd = ramps.length * 2;
+    // Split every ramp where another elevated way ends on its middle (OSM ramps merge into the
+    // side of another ramp). Both pieces then share one height at that point, so there is no cliff.
+    interface RampPiece { wi: number; s0: number; s1: number; a: Vec2; b: Vec2; len: number; na: number; nb: number; }
+    const pieces: RampPiece[] = [];
+    const rampEnds: Vec2[][] = [];
+    for (const w of ramps) rampEnds.push([w.dense[0], w.dense[w.dense.length - 1]]);
+    for (let ri = 0; ri < this.data.roads.length; ri++) {
+      if (!isMainCls(this.data.roads[ri][2])) continue;
+      const pts = this.data.roads[ri][10].map((p) => projectLngLat(p));
+      if (pts.length >= 2) rampEnds.push([pts[0], pts[pts.length - 1]]);
+    }
+    for (let wi = 0; wi < ramps.length; wi++) {
+      const w = ramps[wi];
+      const total = w.cum[w.cum.length - 1] || 0;
+      const cuts = new Set<number>([0, total]);
+      const own = [w.dense[0], w.dense[w.dense.length - 1]];
+      for (const pair of rampEnds) {
+        for (const e of pair) {
+          let nearOwn = false;
+          for (const o of own) if (Math.hypot(e.x - o.x, e.z - o.z) < 2) nearOwn = true;
+          if (nearOwn) continue;
+          let bestD2 = 8 * 8, bestS = -1;
+          for (let i = 1; i < w.dense.length; i++) {
+            const a = w.dense[i - 1], b = w.dense[i];
+            const q = nearestOnSegment(e.x, e.z, a.x, a.z, b.x, b.z);
+            if (q.d2 < bestD2) { bestD2 = q.d2; bestS = w.cum[i - 1] + (w.cum[i] - w.cum[i - 1]) * q.t; }
+          }
+          if (bestS > 2.5 && bestS < total - 2.5) cuts.add(bestS);
+        }
+      }
+      const sorted = [...cuts].sort((a, b) => a - b);
+      const ptAt = (s: number): Vec2 => {
+        let i = 1;
+        while (i < w.dense.length - 1 && w.cum[i] < s) i++;
+        const t = clamp((s - w.cum[i - 1]) / Math.max(1e-6, w.cum[i] - w.cum[i - 1]), 0, 1);
+        const a = w.dense[i - 1], b = w.dense[i];
+        return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+      };
+      for (let k = 1; k < sorted.length; k++) {
+        const s0 = sorted[k - 1], s1 = sorted[k];
+        pieces.push({ wi, s0, s1, a: ptAt(s0), b: ptAt(s1), len: s1 - s0, na: -1, nb: -1 });
+      }
+    }
+    // Join piece ends that touch (OSM splits ramps into short ways).
+    const nEnd = pieces.length * 2;
     const parent = Array.from({ length: nEnd }, (_, i) => i);
     const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
     const unite = (a: number, b: number) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
-    const endPt = (e: number): Vec2 => { const w = ramps[e >> 1]; return e & 1 ? w.dense[w.dense.length - 1] : w.dense[0]; };
+    const endPt = (e: number): Vec2 => { const w = pieces[e >> 1]; return e & 1 ? w.b : w.a; };
     for (let i = 0; i < nEnd; i++) {
       const a = endPt(i);
       for (let j = i + 1; j < nEnd; j++) {
         const b = endPt(j);
         if (Math.hypot(a.x - b.x, a.z - b.z) <= 20) unite(i, j);
       }
+    }
+    for (let pi = 0; pi < pieces.length; pi++) {
+      pieces[pi].na = find(pi * 2); pieces[pi].nb = find(pi * 2 + 1);
     }
     const clusterDeck = new Set<number>();
     const clusterGround = new Set<number>();
@@ -461,18 +594,17 @@ export class RaceWorld {
       if (distTo(p.x, p.z, groundLines) <= 14) clusterGround.add(root);
     }
 
-    // Shortest ramp distance from the ground street to each ramp end.
+    // Shortest ramp distance from the ground street to each piece end.
     const distNode = new Map<number, number>();
     for (const root of clusterGround) if (!clusterDeck.has(root)) distNode.set(root, 0);
     let changed = true;
     while (changed) {
       changed = false;
-      for (let wi = 0; wi < ramps.length; wi++) {
-        const a = find(wi * 2), b = find(wi * 2 + 1);
-        const len = ramps[wi].cum[ramps[wi].cum.length - 1];
+      for (const pc of pieces) {
+        const a = pc.na, b = pc.nb;
         const da = distNode.get(a), db = distNode.get(b);
-        if (da != null && !clusterDeck.has(b) && (db == null || da + len < db)) { distNode.set(b, da + len); changed = true; }
-        if (db != null && !clusterDeck.has(a) && (da == null || db + len < da)) { distNode.set(a, db + len); changed = true; }
+        if (da != null && !clusterDeck.has(b) && (db == null || da + pc.len < db)) { distNode.set(b, da + pc.len); changed = true; }
+        if (db != null && !clusterDeck.has(a) && (da == null || db + pc.len < da)) { distNode.set(a, db + pc.len); changed = true; }
       }
     }
     // Ramp pieces with no ground link stay at deck height when they link to the interstate.
@@ -480,8 +612,8 @@ export class RaceWorld {
     changed = true;
     while (changed) {
       changed = false;
-      for (let wi = 0; wi < ramps.length; wi++) {
-        const a = find(wi * 2), b = find(wi * 2 + 1);
+      for (const pc of pieces) {
+        const a = pc.na, b = pc.nb;
         if (deckReach.has(a) && !deckReach.has(b) && distNode.get(b) == null) { deckReach.add(b); changed = true; }
         if (deckReach.has(b) && !deckReach.has(a) && distNode.get(a) == null) { deckReach.add(a); changed = true; }
       }
@@ -493,11 +625,20 @@ export class RaceWorld {
       return clamp(d / RAMP_TAPER, 0, 1);
     };
 
+    // One height profile per ramp way, following its split pieces.
     for (let wi = 0; wi < ramps.length; wi++) {
       const w = ramps[wi];
-      const f0 = fracOf(find(wi * 2)), f1 = fracOf(find(wi * 2 + 1));
-      const total = w.cum[w.cum.length - 1] || 1;
-      const offs = w.dense.map((_, i) => DECK_HEIGHT * (f0 + (f1 - f0) * (w.cum[i] / total)));
+      const own = pieces.filter((pc) => pc.wi === wi).sort((a, b) => a.s0 - b.s0);
+      const offs = w.dense.map((_, i) => 0);
+      for (let i = 0; i < w.dense.length; i++) {
+        const s = w.cum[i];
+        let pc = own[0];
+        for (const q of own) if (s >= q.s0 - 1e-6) pc = q;
+        if (!pc) continue;
+        const t = clamp((s - pc.s0) / Math.max(1e-6, pc.len), 0, 1);
+        const f0 = fracOf(pc.na), f1 = fracOf(pc.nb);
+        offs[i] = DECK_HEIGHT * (f0 + (f1 - f0) * t);
+      }
       const hw = raceRoadWidth(this.data.roads[w.ri][3]) / 2;
       this.roadElev.set(w.ri, { dense: w.dense, offs, hw });
     }
@@ -1106,7 +1247,7 @@ export class RaceWorld {
   private buildBuildings() {
     const wallB: Record<string, GeoBuilder> = {};
     const roofB: Record<string, GeoBuilder> = {};
-    const styles: FacadeStyle[] = ['brick', 'concrete', 'glass', 'stucco', 'industrial', 'garage'];
+    const styles: FacadeStyle[] = ['brick', 'concrete', 'glass', 'stucco', 'industrial', 'garage', 'house', 'church'];
     for (const s of styles) { wallB[s] = new GeoBuilder(); roofB[s] = new GeoBuilder(); }
     const named: { name: string; x: number; z: number; y: number; area: number; height: number }[] = [];
     const facadeNamed: { name: string; pts: Vec2[]; base: number; height: number }[] = [];
@@ -1176,6 +1317,240 @@ export class RaceWorld {
       if (name && !residential && name.length <= 44 && area >= 40 && height >= 4.2) facadeNamed.push({ name, pts, base, height });
     };
 
+    // Typed assets: each kind gets its own shape details (roof, steeple, canopy, awnings, rooftop units).
+    const pitchedB = new GeoBuilder();
+    const detailB = new Map<string, GeoBuilder>();
+    const dB = (key: string): GeoBuilder => { let b = detailB.get(key); if (!b) { b = new GeoBuilder(); detailB.set(key, b); } return b; };
+    const typedList: TypedBuilding[] = [];
+
+    const wallsOf = (pts: Vec2[], style: FacadeStyle, wallH: number, base: number): number => {
+      const wb = wallB[style];
+      const roofY = base + wallH;
+      const uvH = (wallH + 2.6) / 9.2;
+      let cum = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 0.25) continue;
+        const ay = this.heightAt(a.x, a.z) - 2.6, by = this.heightAt(b.x, b.z) - 2.6;
+        const topA = Math.max(roofY, ay + 1), topB = Math.max(roofY, by + 1);
+        const u0 = cum / 9.2, u1 = (cum + len) / 9.2;
+        wb.quad([a.x, ay, a.z], [b.x, by, b.z], [b.x, topB, b.z], [a.x, topA, a.z],
+          [[u0, 0], [u1, 0], [u1, uvH], [u0, uvH]]);
+        cum += len;
+      }
+      return roofY;
+    };
+    const flatRoofOf = (pts: Vec2[], style: FacadeStyle, roofY: number) => {
+      const rb = roofB[style];
+      const contour = pts.map((p) => new THREE.Vector2(p.x, p.z));
+      let faces: number[][] = [];
+      try { faces = THREE.ShapeUtils.triangulateShape(contour, []); } catch { faces = []; }
+      for (const f of faces) {
+        const a = pts[f[0]], b = pts[f[1]], d = pts[f[2]];
+        if (!a || !b || !d) continue;
+        const A: P3 = [a.x, roofY, a.z], B: P3 = [b.x, roofY, b.z], C: P3 = [d.x, roofY, d.z];
+        const ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+        const tri = ny >= 0 ? [A, B, C] : [A, C, B];
+        rb.tri(tri[0], tri[1], tri[2], [
+          [tri[0][0] / 8, tri[0][2] / 8], [tri[1][0] / 8, tri[1][2] / 8], [tri[2][0] / 8, tri[2][2] / 8],
+        ], [0, 1, 0]);
+      }
+    };
+
+    const emitBuilding = (pts: Vec2[], name: string, styleIn: FacadeStyle, rawH: number, kind: string, residential: boolean, seed: number) => {
+      const c = polygonCentroid(pts);
+      const area = polygonArea(pts);
+      const base = this.heightAt(c.x, c.z);
+      const obb = orientedOBB(pts);
+      const yaw = Math.atan2(obb.az, obb.ax);
+      const ax = obb.ax, az = obb.az, px = -az, pz = ax;
+      const at = (a: number, cc: number): Vec2 => ({ x: obb.cx + ax * a + px * cc, z: obb.cz + az * a + pz * cc });
+      const baseStyle: FacadeStyle = wallB[styleIn] ? styleIn : 'concrete';
+      let wallH = clamp(rawH, 2.9, 62);
+      let style: FacadeStyle = baseStyle;
+      let totalH = wallH;
+      const rng = seededRandom((seed * 2654435761 + 13) >>> 0);
+
+      if (kind === 'home') {
+        const twoStory = rawH >= 7.4 || area > 230;
+        wallH = twoStory ? 6.0 : 3.0;
+        style = seed % 6 === 0 ? 'brick' : seed % 11 === 0 ? 'stucco' : 'house';
+        wallsOf(pts, style, wallH, base);
+        const rise = clamp(obb.wid * 0.3, 1.0, twoStory ? 2.8 : 2.3);
+        addGableRoof(pitchedB, wallB[style], obb, base, wallH, rise);
+        if (seed % 3 === 0) {
+          const ch = at(obb.len * 0.24, obb.wid * 0.16);
+          addBox(dB('brick'), ch.x, base + wallH + rise * 0.55 + 0.5, ch.z, 0.8, 1.9, 0.8, yaw);
+        }
+        totalH = wallH + rise;
+      } else if (kind === 'church') {
+        wallH = clamp(rawH, 6.2, 12.5);
+        style = 'church';
+        wallsOf(pts, style, wallH, base);
+        const rise = clamp(obb.wid * 0.32, 1.6, 4.4);
+        addGableRoof(pitchedB, wallB[style], obb, base, wallH, rise);
+        // Front bell tower with a spire and a cross.
+        const tw = clamp(Math.min(obb.len * 0.3, obb.wid * 0.55), 2.8, 5.2);
+        const towerC = at(obb.len / 2 - tw / 2, 0);
+        const towerH = wallH + 5.6;
+        addBox(dB('trim'), towerC.x, base + towerH / 2, towerC.z, tw, towerH, tw, yaw);
+        const spireH = tw * 1.25;
+        const sp = (a: number, cc: number): P3 => {
+          const q = at(obb.len / 2 - tw / 2 + a, cc);
+          return [q.x, base + towerH, q.z];
+        };
+        const apex: P3 = [towerC.x, base + towerH + spireH, towerC.z];
+        const s0 = sp(-tw / 2, -tw / 2), s1 = sp(tw / 2, -tw / 2), s2 = sp(tw / 2, tw / 2), s3 = sp(-tw / 2, tw / 2);
+        const sides4: [P3, P3, number, number][] = [[s0, s1, -ax, -az], [s1, s2, px, pz], [s2, s3, ax, az], [s3, s0, -px, -pz]];
+        for (const [p0, p1, nx, nz] of sides4) {
+          pitchedB.tri(p0, p1, apex, [[0, 0], [1, 0], [0.5, 1]], [nx, 0.5, nz]);
+        }
+        const crossY = base + towerH + spireH;
+        addBox(dB('trim'), towerC.x, crossY + 0.55, towerC.z, 0.16, 1.6, 0.16, yaw);
+        addBox(dB('trim'), towerC.x, crossY + 0.85, towerC.z, 0.85, 0.15, 0.15, yaw);
+        totalH = towerH + spireH + 1.3;
+      } else if (kind === 'school') {
+        wallH = clamp(rawH, 4.2, 9.5);
+        style = baseStyle === 'concrete' || baseStyle === 'brick' ? baseStyle : 'brick';
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        const rimH = 0.55;
+        addBox(dB('trim'), obb.cx + px * (obb.wid / 2), roofY + rimH / 2, obb.cz + pz * (obb.wid / 2), obb.len, rimH, 0.3, yaw);
+        addBox(dB('trim'), obb.cx - px * (obb.wid / 2), roofY + rimH / 2, obb.cz - pz * (obb.wid / 2), obb.len, rimH, 0.3, yaw);
+        addBox(dB('trim'), obb.cx + ax * (obb.len / 2), roofY + rimH / 2, obb.cz + az * (obb.len / 2), 0.3, rimH, obb.wid, yaw);
+        addBox(dB('trim'), obb.cx - ax * (obb.len / 2), roofY + rimH / 2, obb.cz - az * (obb.len / 2), 0.3, rimH, obb.wid, yaw);
+        // Entrance canopy with two posts, and a flagpole on the front lawn.
+        const canW = clamp(obb.len * 0.34, 4.5, 9);
+        const canC = obb.wid / 2 + 1.7;
+        const canP = at(0, canC);
+        addBox(dB('trim'), canP.x, base + 3.35, canP.z, canW, 0.35, 3.4, yaw);
+        for (const s of [-1, 1]) {
+          const cp = at(s * (canW / 2 - 0.4), canC + 1.2);
+          addBox(dB('trim'), cp.x, base + 1.65, cp.z, 0.32, 3.3, 0.32, yaw);
+        }
+        const fp = at(obb.len / 2 + 2.4, obb.wid / 2 + 2.4);
+        addBox(dB('metal'), fp.x, base + 4.6, fp.z, 0.14, 9.2, 0.14, yaw);
+        addBox(dB('red'), fp.x + ax * 0.75, base + 8.7, fp.z + az * 0.75, 1.5, 0.95, 0.08, yaw);
+        totalH = wallH + rimH;
+      } else if (kind === 'gas') {
+        wallH = clamp(rawH, 3.6, 5.4);
+        style = baseStyle === 'brick' ? 'brick' : 'stucco';
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        addBox(dB('red'), obb.cx, roofY + 0.28, obb.cz, obb.len + 0.25, 0.5, obb.wid + 0.25, yaw);
+        // Fuel canopy over two pump islands in front of the shop.
+        const canC = obb.wid / 2 + 5.8;
+        const canL = clamp(obb.len * 0.65, 8, 13), canW = 6.8, canY = base + 4.5;
+        const cp = at(0, canC);
+        addBox(dB('white'), cp.x, canY, cp.z, canL, 0.55, canW, yaw);
+        addBox(dB('red'), cp.x + px * (canW / 2), canY - 0.05, cp.z + pz * (canW / 2), canL + 0.1, 0.62, 0.2, yaw);
+        addBox(dB('red'), cp.x - px * (canW / 2), canY - 0.05, cp.z - pz * (canW / 2), canL + 0.1, 0.62, 0.2, yaw);
+        addBox(dB('yellow'), cp.x + px * (canW / 2 - 0.4), canY - 0.05, cp.z + pz * (canW / 2 - 0.4), canL + 0.1, 0.3, 0.15, yaw);
+        for (const a of [-canL / 2 + 0.7, canL / 2 - 0.7]) {
+          for (const cc of [-canW / 2 + 0.7, canW / 2 - 0.7]) {
+            const col = at(a, canC + cc);
+            addBox(dB('metal'), col.x, base + 2.2, col.z, 0.28, 4.4, 0.28, yaw);
+          }
+        }
+        for (const a of [-canL * 0.22, canL * 0.22]) {
+          const isl = at(a, canC);
+          addBox(dB('trim'), isl.x, base + 0.14, isl.z, 3.0, 0.28, 1.1, yaw);
+          addBox(dB('red'), isl.x, base + 0.95, isl.z, 0.75, 1.35, 0.55, yaw);
+          addBox(dB('dark'), isl.x, base + 1.5, isl.z, 0.85, 0.25, 0.65, yaw);
+        }
+        const pyl = at(obb.len / 2 + 1.2, obb.wid / 2 + 2.0);
+        addBox(dB('metal'), pyl.x, base + 2.8, pyl.z, 0.24, 5.6, 0.24, yaw);
+        addBox(dB('red'), pyl.x, base + 5.1, pyl.z, 1.8, 1.3, 0.34, yaw);
+        totalH = Math.max(wallH, 5.9);
+      } else if (kind === 'dealership') {
+        wallH = clamp(rawH, 5.0, 8.0);
+        style = 'glass';
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        const rimH = 0.6;
+        addBox(dB('trim'), obb.cx + px * (obb.wid / 2), roofY + rimH / 2, obb.cz + pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.34, yaw);
+        addBox(dB('trim'), obb.cx - px * (obb.wid / 2), roofY + rimH / 2, obb.cz - pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.34, yaw);
+        // Blue showroom sign band and three flagpoles at the front.
+        addBox(dB('blue'), obb.cx + px * (obb.wid / 2 + 0.2), roofY - 0.55, obb.cz + pz * (obb.wid / 2 + 0.2), Math.min(obb.len * 0.7, 16), 1.2, 0.28, yaw);
+        for (let i = -1; i <= 1; i++) {
+          const fp = at(i * 3.0, obb.wid / 2 + 3.0);
+          addBox(dB('metal'), fp.x, base + 3.4, fp.z, 0.12, 6.8, 0.12, yaw);
+          addBox(dB(i === 0 ? 'red' : i < 0 ? 'blue' : 'yellow'), fp.x + ax * 0.65, base + 6.3, fp.z + az * 0.65, 1.3, 0.85, 0.06, yaw);
+        }
+        totalH = wallH + rimH;
+      } else if (kind === 'plaza') {
+        wallH = clamp(rawH, 4.4, 8.2);
+        style = baseStyle === 'glass' ? 'concrete' : baseStyle;
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        const rimH = 0.6;
+        addBox(dB('trim'), obb.cx + px * (obb.wid / 2), roofY + rimH / 2, obb.cz + pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.34, yaw);
+        addBox(dB('trim'), obb.cx - px * (obb.wid / 2), roofY + rimH / 2, obb.cz - pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.34, yaw);
+        addBox(dB('trim'), obb.cx + ax * (obb.len / 2), roofY + rimH / 2, obb.cz + az * (obb.len / 2), 0.34, rimH, obb.wid + 0.3, yaw);
+        addBox(dB('trim'), obb.cx - ax * (obb.len / 2), roofY + rimH / 2, obb.cz - az * (obb.len / 2), 0.34, rimH, obb.wid + 0.3, yaw);
+        // Colored storefront awnings along the long front side and a pylon sign.
+        const colors = ['red', 'blue', 'yellow'];
+        let ai = 0;
+        const seg = 6.4;
+        for (let a = -obb.len / 2 + seg * 0.55; a + seg * 0.45 < obb.len / 2; a += seg) {
+          const ap = at(a, obb.wid / 2 + 0.62);
+          addBox(dB(colors[ai++ % colors.length]), ap.x, base + 3.35, ap.z, Math.min(seg - 1.0, 5.4), 0.24, 1.15, yaw);
+        }
+        const pyl = at(obb.len / 2 + 1.4, obb.wid / 2 + 3.0);
+        addBox(dB('dark'), pyl.x, base + 4.1, pyl.z, 0.5, 8.2, 2.0, yaw);
+        addBox(dB('red'), pyl.x + px * 0.1, base + 7.4, pyl.z + pz * 0.1, 1.9, 1.2, 0.2, yaw);
+        addBox(dB('yellow'), pyl.x + px * 0.1, base + 6.0, pyl.z + pz * 0.1, 1.7, 0.9, 0.2, yaw);
+        totalH = wallH + rimH;
+      } else if (kind === 'store') {
+        wallH = clamp(rawH, 3.8, 6.8);
+        style = baseStyle === 'glass' ? 'concrete' : baseStyle;
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        addBox(dB('trim'), obb.cx + px * (obb.wid / 2), roofY + 0.3, obb.cz + pz * (obb.wid / 2), obb.len + 0.2, 0.6, 0.3, yaw);
+        const ap = at(0, obb.wid / 2 + 0.6);
+        addBox(dB(seed % 2 ? 'red' : 'blue'), ap.x, base + 3.2, ap.z, Math.min(obb.len * 0.7, 8), 0.24, 1.1, yaw);
+        totalH = wallH + 0.6;
+      } else if (kind === 'office' || kind === 'hotel' || kind === 'apartment') {
+        wallH = clamp(rawH, kind === 'office' ? 9 : 8, 62);
+        style = kind === 'office'
+          ? (wallH >= 13 ? 'glass' : (baseStyle === 'glass' || baseStyle === 'concrete' ? baseStyle : 'concrete'))
+          : (baseStyle === 'glass' ? 'concrete' : baseStyle);
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        const rimH = 0.7;
+        addBox(dB('trim'), obb.cx + px * (obb.wid / 2), roofY + rimH / 2, obb.cz + pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.36, yaw);
+        addBox(dB('trim'), obb.cx - px * (obb.wid / 2), roofY + rimH / 2, obb.cz - pz * (obb.wid / 2), obb.len + 0.3, rimH, 0.36, yaw);
+        addBox(dB('trim'), obb.cx + ax * (obb.len / 2), roofY + rimH / 2, obb.cz + az * (obb.len / 2), 0.36, rimH, obb.wid, yaw);
+        addBox(dB('trim'), obb.cx - ax * (obb.len / 2), roofY + rimH / 2, obb.cz - az * (obb.len / 2), 0.36, rimH, obb.wid, yaw);
+        // Rooftop air handlers and, on tall towers, an antenna.
+        const units = clamp(Math.round(area / 320), 1, 4);
+        for (let i = 0; i < units; i++) {
+          const ua = (i - (units - 1) / 2) * Math.min(5, obb.len * 0.3);
+          const uc = (rng() - 0.5) * Math.max(0, obb.wid - 4);
+          const up = at(ua, uc);
+          addBox(dB('metal'), up.x, roofY + 0.75, up.z, 2.4, 1.5, 1.8, yaw);
+        }
+        if (wallH >= 26) {
+          addBox(dB('metal'), obb.cx + ax * obb.len * 0.2, roofY + 3.2, obb.cz + az * obb.len * 0.2, 0.14, 5.4, 0.14, yaw);
+        }
+        totalH = wallH + rimH;
+      } else {
+        // Industrial, garage, civic and generic blocks keep the classic flat roof.
+        const roofY = wallsOf(pts, style, wallH, base);
+        const styleRoof = roofB[style] ? roofY : wallH;
+        flatRoofOf(pts, style, styleRoof);
+        totalH = wallH;
+      }
+
+      this.addBuildingCollision(pts, base, totalH, name);
+      if (name && area > 280 && totalH >= 7) named.push({ name, x: c.x, z: c.z, y: base + totalH, area, height: totalH });
+      if (name && !residential && name.length <= 44 && area >= 40 && totalH >= 4.2) facadeNamed.push({ name, pts, base, height: wallH });
+      if (kind !== 'home' && kind !== 'generic' && kind !== 'industrial' && kind !== 'garage') {
+        typedList.push({ pts, c, base, height: totalH, kind, obb, area });
+      }
+    };
+
     // Route segments, so a mapped roof or building that sits on the race line can be left out.
     const routeSegs: { ax: number; az: number; bx: number; bz: number }[] = [];
     for (const leg of this.track.legs) {
@@ -1209,21 +1584,10 @@ export class RaceWorld {
       if (onRoute(pts)) continue;
       const rawH = bld[4];
       const type = (bld[2] || '').toLowerCase();
-      const houseType = /house|detached|bungalow|villa|farmhouse/.test(type);
-      // Small unnamed low footprints in town are homes: keep them house-sized, never a block.
-      const isHouse = !bld[1] && (houseType || (area < 135 && rawH <= 7.6 && (type === 'yes' || type === 'roof' || type === 'residential' || type === '')));
-      let height = clamp(rawH, 2.9, 62);
-      let style = bld[3] as FacadeStyle;
-      if (isHouse) {
-        height = clamp(rawH, 4.0, 6.4);
-        style = bld[0] % 5 === 0 ? 'brick' : 'stucco';
-      } else if (style === 'brick' && height < 9 && !bld[1]) {
-        // Rebalance unnamed low buildings so the district has a believable material mix.
-        const m = bld[0] % 10;
-        if (m < 4) style = 'stucco'; else if (m < 6) style = 'concrete';
-      }
-      const residential = isHouse || houseType || RESIDENTIAL_TYPE.test(type) || RESIDENTIAL_NAME.test(bld[1] || '');
-      emit(pts, bld[1] || '', style, height, residential);
+      const styleIn = bld[3] as FacadeStyle;
+      const kind = bld[6] || inferBuildingKind(bld[1] || '', type, rawH, area);
+      const residential = kind === 'home' || kind === 'apartment' || RESIDENTIAL_TYPE.test(type) || RESIDENTIAL_NAME.test(bld[1] || '');
+      emitBuilding(pts, bld[1] || '', styleIn, rawH, kind, residential, bld[0]);
     }
 
     // 2) Fill gaps along the streets near the route where the map has no building.
@@ -1404,7 +1768,7 @@ export class RaceWorld {
     this.infillBuildings = infillCount;
 
     const roofMatBase = (tint: number) => new THREE.MeshStandardMaterial({ map: roofTexture(), color: tint, roughness: 0.95, side: THREE.DoubleSide });
-    const roofTints: Record<string, number> = { brick: 0xb7a79e, concrete: 0xb9bab6, glass: 0x9aa5a9, stucco: 0xc9bca5, industrial: 0xa5a9a8, garage: 0xa8a7a3 };
+    const roofTints: Record<string, number> = { brick: 0xb7a79e, concrete: 0xb9bab6, glass: 0x9aa5a9, stucco: 0xc9bca5, industrial: 0xa5a9a8, garage: 0xa8a7a3, house: 0xa68d78, church: 0x9c8a76 };
     for (const s of styles) {
       if (!wallB[s].empty) {
         const mat = new THREE.MeshStandardMaterial({
@@ -1421,6 +1785,26 @@ export class RaceWorld {
         this.scene.add(mesh);
       }
     }
+
+    // Pitched roofs (shingles) and the small typed details (awnings, canopies, towers, roof units).
+    if (!pitchedB.empty) {
+      const mesh = new THREE.Mesh(pitchedB.build(), new THREE.MeshStandardMaterial({ map: roofTexture(), color: 0x9c7f68, roughness: 0.95, side: THREE.DoubleSide }));
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
+    const detailColors: Record<string, number> = {
+      trim: 0xd8d2c2, dark: 0x2b3032, metal: 0x8e9498, white: 0xece9df,
+      red: 0xb33026, blue: 0x2a5b93, yellow: 0xe0b437, brick: 0x8a5a48,
+    };
+    for (const [key, b] of detailB) {
+      if (b.empty) continue;
+      const mesh = new THREE.Mesh(b.build(), new THREE.MeshStandardMaterial({
+        color: detailColors[key] ?? 0xbbbbbb, roughness: 0.85, metalness: key === 'metal' ? 0.5 : 0.05, side: THREE.DoubleSide,
+      }));
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    }
+    this.typedBuildings = typedList;
 
     // Rooftop name signs for the most significant landmarks.
     named.sort((a, b) => b.area * b.height - a.area * a.height);
@@ -1485,6 +1869,107 @@ export class RaceWorld {
         signCount++;
       }
     }
+  }
+
+  /** Painted parking lots beside typed buildings (shops, schools, churches, showrooms, stations)
+   *  where the map has room. They use the same lot surface and stall texture as mapped lots. */
+  private buildGeneratedParking() {
+    if (!this.typedBuildings.length) return;
+    const b = new GeoBuilder();
+    const depthFor: Record<string, number> = {
+      plaza: 19, dealership: 20, school: 18, store: 13, office: 15, hotel: 14, apartment: 12, church: 13, gas: 11, civic: 12,
+    };
+    const maxLots = 70;
+    let count = 0;
+    const marginX = this.terrainHalfW - 22, marginZ = this.terrainHalfD - 22;
+    const inside = (p: Vec2) => Math.abs(p.x - this.worldCenter.x) <= marginX && Math.abs(p.z - this.worldCenter.z) <= marginZ;
+    const inExistingParking = (x: number, z: number): boolean => {
+      for (const pk of this.parkingPolys) {
+        if (x < pk.minX || x > pk.maxX || z < pk.minZ || z > pk.maxZ) continue;
+        if (pointInPolygon(x, z, pk.poly)) return true;
+      }
+      return false;
+    };
+    const roadClear = (x: number, z: number, pad: number): boolean => {
+      for (const s of this.segsNear(x, z)) {
+        const q = nearestOnSegment(x, z, s.ax, s.az, s.bx, s.bz);
+        if (Math.sqrt(q.d2) - s.hw < pad) return false;
+      }
+      return true;
+    };
+    const lotOk = (poly: Vec2[]): boolean => {
+      const samples: Vec2[] = [...poly];
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], c = poly[(i + 1) % poly.length];
+        samples.push({ x: (a.x + c.x) / 2, z: (a.z + c.z) / 2 });
+      }
+      samples.push(polygonCentroid(poly));
+      for (const p of samples) {
+        if (!inside(p)) return false;
+        if (inExistingParking(p.x, p.z)) return false;
+        if (!roadClear(p.x, p.z, 1.6)) return false;
+        if (this.routeDist(p.x, p.z) < 4.2) return false;
+        const gy = this.heightAt(p.x, p.z);
+        if (this.resolveBuildings(p.x, p.z, gy + 1.2, 1.4).hit) return false;
+        if (this.resolveProps(p.x, p.z, 1.0).hit) return false;
+      }
+      return true;
+    };
+    const roadGap = (x: number, z: number): number => {
+      let best = 400;
+      for (const s of this.segsNear(x, z)) {
+        const q = nearestOnSegment(x, z, s.ax, s.az, s.bx, s.bz);
+        const g = Math.sqrt(q.d2) - s.hw;
+        if (g < best) best = g;
+      }
+      return best;
+    };
+    const sorted = [...this.typedBuildings].sort((a, c) => c.area - a.area);
+    for (const tb of sorted) {
+      if (count >= maxLots) break;
+      const depth = depthFor[tb.kind];
+      if (!depth || tb.area < 130 || tb.obb.len < 7) continue;
+      if (!this.nearRoute(tb.c.x, tb.c.z, 420)) continue;
+      const obb = tb.obb;
+      const px = -obb.az, pz = obb.ax;
+      const sides = [
+        { nx: px, nz: pz, half: obb.wid / 2, span: obb.len },
+        { nx: -px, nz: -pz, half: obb.wid / 2, span: obb.len },
+        { nx: obb.ax, nz: obb.az, half: obb.len / 2, span: obb.wid },
+        { nx: -obb.ax, nz: -obb.az, half: obb.len / 2, span: obb.wid },
+      ];
+      let best: { poly: Vec2[]; score: number } | null = null;
+      for (const s of sides) {
+        const tx = -s.nz, tz = s.nx;
+        const lotW = clamp(s.span * 0.92, 10, 44);
+        const distC = s.half + 2.2 + depth / 2;
+        const cx = tb.c.x + s.nx * distC, cz = tb.c.z + s.nz * distC;
+        if (!inside({ x: cx, z: cz })) continue;
+        const X = (a: number, c: number): Vec2 => ({ x: cx + tx * a + s.nx * c, z: cz + tz * a + s.nz * c });
+        const poly = [X(-lotW / 2, -depth / 2), X(lotW / 2, -depth / 2), X(lotW / 2, depth / 2), X(-lotW / 2, depth / 2)];
+        if (!lotOk(poly)) continue;
+        const score = roadGap(cx, cz);
+        if (!best || score < best.score) best = { poly, score };
+      }
+      if (!best) continue;
+      const poly = best.poly;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of poly) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+      this.parkingPolys.push({ poly, minX, maxX, minZ, maxZ });
+      const P = (p: Vec2): P3 => [p.x, this.heightAt(p.x, p.z) + 0.07, p.z];
+      const A = P(poly[0]), B = P(poly[1]), C = P(poly[2]), D = P(poly[3]);
+      const ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+      const quad = ny >= 0 ? [A, B, C, D] : [A, D, C, B];
+      const uvOf = (p: P3): [number, number] => [p[0] / 12, p[2] / 12];
+      b.quad(quad[0], quad[1], quad[2], quad[3], [uvOf(quad[0]), uvOf(quad[1]), uvOf(quad[2]), uvOf(quad[3])], [0, 1, 0]);
+      count++;
+    }
+    if (b.empty) return;
+    const mesh = new THREE.Mesh(b.build(), new THREE.MeshStandardMaterial({
+      map: parkingTexture(), roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }));
+    mesh.receiveShadow = true; mesh.renderOrder = 1;
+    this.scene.add(mesh);
   }
 
   /** Registers a building footprint for collision. The real outline is used, so L-shaped

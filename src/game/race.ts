@@ -807,7 +807,7 @@ export class RaceSession {
     const leg = this.worldLegs[p.legIndex];
     const near = this.world.nearestOnLeg(p.legIndex, p.x, p.z);
     const s = sampleLeg(leg, leg.cum[Math.max(0, near.index - 1)]);
-    p.x = s.x; p.z = s.z; p.y = this.world.driveHeight(s.x, s.z, p.y) + 0.1;
+    p.x = s.x; p.z = s.z; p.y = this.world.driveHeight(s.x, s.z) + 0.1;
     p.heading = Math.atan2(s.tx, s.tz);
     p.vx = 0; p.vz = 0; p.vF = 0; p.vy = 0; p.grounded = true; p.steerInput = 0; p.steerVisual = 0;
     p.drifting = false; p.driftCharge = 0; p.driftTier = 0; p.boostTimer = 0; p.boostPower = 0; p.bumpCooldown = 0;
@@ -978,8 +978,10 @@ export class RaceSession {
     // Keep the kart inside the loaded map.
     const b = this.data.meta.bbox;
     const margin = 12;
-    const west = project(this.data.meta.bbox.north, b.west).x + margin, east = project(this.data.meta.bbox.north, b.east).x - margin;
-    const south = project(b.south, this.data.meta.origin.lon).z + margin, north = project(b.north, this.data.meta.origin.lon).z - margin;
+    const bx0 = project(this.data.meta.bbox.north, b.west).x, bx1 = project(this.data.meta.bbox.north, b.east).x;
+    const west = Math.min(bx0, bx1) + margin, east = Math.max(bx0, bx1) - margin;
+    const south = Math.min(project(b.south, this.data.meta.origin.lon).z, project(b.north, this.data.meta.origin.lon).z) + margin;
+    const north = Math.max(project(b.south, this.data.meta.origin.lon).z, project(b.north, this.data.meta.origin.lon).z) - margin;
     if (r.x < west) { r.x = west; r.vx = Math.max(0, r.vx); }
     if (r.x > east) { r.x = east; r.vx = Math.min(0, r.vx); }
     if (r.z < south) { r.z = south; r.vz = Math.max(0, r.vz); }

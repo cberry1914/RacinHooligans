@@ -6,13 +6,14 @@ export const LON_M = 111320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
 
 export interface Vec2 { x: number; z: number; }
 
-/** Local metres. x = east, z = north. */
+/** Local metres. x grows to the west, z = north. In the 3D view facing north, east is on the right,
+ *  so real tracks run the same compass direction in the editor, the minimap and on the road. */
 export function project(lat: number, lng: number): Vec2 {
-  return { x: (lng - ORIGIN.lon) * LON_M, z: (lat - ORIGIN.lat) * LAT_M };
+  return { x: (ORIGIN.lon - lng) * LON_M, z: (lat - ORIGIN.lat) * LAT_M };
 }
 
 export function unproject(x: number, z: number): LL {
-  return { lat: ORIGIN.lat + z / LAT_M, lng: ORIGIN.lon + x / LON_M };
+  return { lat: ORIGIN.lat + z / LAT_M, lng: ORIGIN.lon - x / LON_M };
 }
 
 export function projectLL(p: LL | LngLat): Vec2 {
@@ -23,7 +24,7 @@ export function projectLL(p: LL | LngLat): Vec2 {
 
 /** Input arrays are [lng, lat]. */
 export function projectLngLat(p: LngLat): Vec2 {
-  return { x: (p[0] - ORIGIN.lon) * LON_M, z: (p[1] - ORIGIN.lat) * LAT_M };
+  return { x: (ORIGIN.lon - p[0]) * LON_M, z: (p[1] - ORIGIN.lat) * LAT_M };
 }
 
 export function lngLatToLL(p: LngLat): LL { return { lat: p[1], lng: p[0] }; }

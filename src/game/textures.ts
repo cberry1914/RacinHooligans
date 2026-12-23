@@ -136,7 +136,7 @@ export function roofTexture(): THREE.CanvasTexture {
   return toTexture(c);
 }
 
-export type FacadeStyle = 'brick' | 'concrete' | 'glass' | 'stucco' | 'industrial' | 'garage';
+export type FacadeStyle = 'brick' | 'concrete' | 'glass' | 'stucco' | 'industrial' | 'garage' | 'house' | 'church';
 
 export function facadeTexture(style: FacadeStyle): THREE.CanvasTexture {
   const W = 256, H = 256;
@@ -148,6 +148,8 @@ export function facadeTexture(style: FacadeStyle): THREE.CanvasTexture {
     stucco: { wall: '#d5c5a6', wall2: '#c5b492', frame: '#f4ecda', glass: '#31414a', glass2: '#708894' },
     industrial: { wall: '#9a9b97', wall2: '#838480', frame: '#555755', glass: '#3f4b50', glass2: '#72838a' },
     garage: { wall: '#8c8b86', wall2: '#787772', frame: '#ecebe4', glass: '#15191c', glass2: '#232b2f' },
+    house: { wall: '#d9d0bd', wall2: '#c8bea8', frame: '#f7f2e6', glass: '#33454f', glass2: '#7f9aa6' },
+    church: { wall: '#d0c6b2', wall2: '#bfb49f', frame: '#eae3d2', glass: '#2c3f52', glass2: '#6f8ba0' },
   };
   const p = palette[style];
   // Base wall, two floors per tile so that the texture repeats cleanly.
@@ -208,7 +210,7 @@ export function facadeTexture(style: FacadeStyle): THREE.CanvasTexture {
     x.fillRect(wx, wy + wh * 0.48 - 2, ww, 4);
     // Sill.
     x.fillStyle = 'rgba(30,25,22,0.28)'; x.fillRect(wx - 7, wy + wh + 5, ww + 14, 5);
-    if (ground && style !== 'glass') {
+    if (ground && style !== 'glass' && style !== 'house' && style !== 'church') {
       // Shop awning.
       x.fillStyle = style === 'brick' ? '#7a2f2b' : style === 'stucco' ? '#3f6e77' : '#595a5a';
       x.fillRect(wx - 9, wy - 17, ww + 18, 12);
@@ -216,7 +218,50 @@ export function facadeTexture(style: FacadeStyle): THREE.CanvasTexture {
     }
   };
 
-  if (style === 'glass') {
+  if (style === 'house') {
+    // Clapboard siding with one window per storey and a front door on the lower floor.
+    x.strokeStyle = 'rgba(110,96,74,0.28)'; x.lineWidth = 2;
+    for (let yy = 12; yy < H; yy += 16) { x.beginPath(); x.moveTo(0, yy); x.lineTo(W, yy); x.stroke(); }
+    x.fillStyle = 'rgba(0,0,0,0.20)'; x.fillRect(0, H - 12, W, 12);
+    x.fillStyle = 'rgba(255,255,255,0.20)'; x.fillRect(0, 0, W, 8);
+    for (let col = 0; col < 2; col++) {
+      drawWindow(col * 128 + 24, 34, 80, 72, false);
+      if (col === 1) {
+        x.fillStyle = p.frame; x.fillRect(col * 128 + 34, 170, 64, 76);
+        x.fillStyle = '#5d4634'; x.fillRect(col * 128 + 38, 174, 56, 72);
+        x.fillStyle = '#d9b24c'; x.beginPath(); x.arc(col * 128 + 86, 212, 4, 0, 6.3); x.fill();
+      } else {
+        drawWindow(col * 128 + 24, 160, 80, 76, true);
+      }
+    }
+  } else if (style === 'church') {
+    // Pale stucco with tall arched stained-glass windows.
+    for (let i = 0; i < 120; i++) {
+      x.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
+      x.beginPath(); x.ellipse(r() * W, r() * H, 10 + r() * 26, 5 + r() * 12, r() * 3, 0, 6.3); x.fill();
+    }
+    x.fillStyle = 'rgba(0,0,0,0.18)'; x.fillRect(0, H - 12, W, 12);
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 2; col++) {
+        const wx = col * 128 + 42, wy = row * 128 + 28, ww = 44, wh = 86;
+        x.fillStyle = p.frame;
+        x.beginPath(); x.moveTo(wx - 6, wy + wh + 6); x.lineTo(wx - 6, wy + 22);
+        x.quadraticCurveTo(wx - 6, wy - 8, wx + ww / 2, wy - 14);
+        x.quadraticCurveTo(wx + ww + 6, wy - 8, wx + ww + 6, wy + 22);
+        x.lineTo(wx + ww + 6, wy + wh + 6); x.closePath(); x.fill();
+        const g = x.createLinearGradient(wx, wy, wx + ww, wy + wh);
+        g.addColorStop(0, '#3b5a7a'); g.addColorStop(0.35, '#6b8fb0'); g.addColorStop(0.6, '#8a6a9a'); g.addColorStop(1, '#3f6078');
+        x.fillStyle = g;
+        x.beginPath(); x.moveTo(wx, wy + wh); x.lineTo(wx, wy + 22);
+        x.quadraticCurveTo(wx, wy, wx + ww / 2, wy - 5);
+        x.quadraticCurveTo(wx + ww, wy, wx + ww, wy + 22);
+        x.lineTo(wx + ww, wy + wh); x.closePath(); x.fill();
+        x.strokeStyle = 'rgba(30,30,35,0.55)'; x.lineWidth = 2;
+        x.beginPath(); x.moveTo(wx + ww / 2, wy - 3); x.lineTo(wx + ww / 2, wy + wh);
+        x.moveTo(wx, wy + wh * 0.5); x.lineTo(wx + ww, wy + wh * 0.5); x.stroke();
+      }
+    }
+  } else if (style === 'glass') {
     // Curtain wall: glass panels with thin mullions.
     x.fillStyle = p.glass; x.fillRect(0, 0, W, H);
     for (let row = 0; row < 4; row++) {

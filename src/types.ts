@@ -20,8 +20,10 @@ export interface RoadTuple {
 
 export interface BuildingTuple {
   0: number; 1: string; 2: string; 3: string; 4: number; 5: LngLat[];
+  /** Specific type for the 3D asset: church, home, gas, dealership, school, plaza, office, store, ... */
+  6?: string;
 }
-// [id, name, type, style, height(m), footprint points]
+// [id, name, type, style, height(m), footprint points, kind]
 
 export interface AreaTuple {
   0: number; 1: string; 2: AreaKind; 3: LngLat[];

@@ -171,7 +171,7 @@ class CanvasMapBackend implements MapBackend {
     // Zone rectangle.
     const b = data.meta.bbox;
     const nw = project(b.north, b.west), se = project(b.south, b.east);
-    this.zone = { x0: nw.x, x1: se.x, z0: se.z, z1: nw.z };
+    this.zone = { x0: Math.min(nw.x, se.x), x1: Math.max(nw.x, se.x), z0: Math.min(se.z, nw.z), z1: Math.max(se.z, nw.z) };
     this.zoneW = this.zone.x1 - this.zone.x0; this.zoneH = this.zone.z1 - this.zone.z0;
 
     // Static geometry caches.
@@ -209,7 +209,7 @@ class CanvasMapBackend implements MapBackend {
             const t = (half - acc) / Math.max(0.01, d);
             mx = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
             mz = pts[i - 1].z + (pts[i].z - pts[i - 1].z) * t;
-            ang = Math.atan2(-(pts[i].z - pts[i - 1].z), pts[i].x - pts[i - 1].x);
+            ang = Math.atan2(-(pts[i].z - pts[i - 1].z), -(pts[i].x - pts[i - 1].x));
             if (ang > Math.PI / 2) ang -= Math.PI; else if (ang < -Math.PI / 2) ang += Math.PI;
             break;
           }
@@ -336,10 +336,11 @@ class CanvasMapBackend implements MapBackend {
     this.view.scale = clamp(this.view.scale, 0.2, 7);
   }
 
-  private sx(x: number) { return (x - this.view.cx) * this.view.scale + this.w / 2; }
+  // World x grows to the west, so the map flips x to keep east on the right (north up).
+  private sx(x: number) { return -(x - this.view.cx) * this.view.scale + this.w / 2; }
   private sy(z: number) { return -(z - this.view.cz) * this.view.scale + this.h / 2; }
   private screenToWorld(px: number, py: number): Vec2 {
-    return { x: this.view.cx + (px - this.w / 2) / this.view.scale, z: this.view.cz - (py - this.h / 2) / this.view.scale };
+    return { x: this.view.cx - (px - this.w / 2) / this.view.scale, z: this.view.cz - (py - this.h / 2) / this.view.scale };
   }
 
   private resize() {
@@ -400,7 +401,7 @@ class CanvasMapBackend implements MapBackend {
     const factor = Math.exp(-e.deltaY * 0.00125);
     this.view.scale = clamp(this.view.scale * factor, 0.2, 7);
     // Keep the world point under the cursor fixed.
-    this.view.cx = before.x - (mx - this.w / 2) / this.view.scale;
+    this.view.cx = before.x + (mx - this.w / 2) / this.view.scale;
     this.view.cz = before.z + (my - this.h / 2) / this.view.scale;
     this.clampView();
     if (this.hoverActive) this.updateHoverSnap();
@@ -601,7 +602,7 @@ class CanvasMapBackend implements MapBackend {
         if (d >= remaining) {
           const t = remaining / d;
           const mx = a.x + (b.x - a.x) * t, mz = a.z + (b.z - a.z) * t;
-          const ang = Math.atan2(-(b.z - a.z), b.x - a.x);
+          const ang = Math.atan2(-(b.z - a.z), -(b.x - a.x));
           if (this.sx(mx) > 20 && this.sx(mx) < w - 20 && this.sy(mz) > 20 && this.sy(mz) < h - 20) {
             ctx.save(); ctx.translate(this.sx(mx), this.sy(mz)); ctx.rotate(ang);
             ctx.fillStyle = col; ctx.strokeStyle = 'rgba(9,15,11,0.85)'; ctx.lineWidth = 1.5;

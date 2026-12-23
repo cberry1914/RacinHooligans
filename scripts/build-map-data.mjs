@@ -276,6 +276,38 @@ function buildingStyle(t, height, type) {
   return 'brick';
 }
 
+// Specific building type used to pick a matching 3D asset (church, home, gas station, ...).
+const GAS_NAME = /^(shell|chevron|exxon|bp|citgo|sunoco|marathon|mobil|circle k|racetrac|wawa|7-eleven|speedway|loves|pilot|quiktrip)\b/i;
+const CHURCH_NAME = /church|cathedral|chapel|mosque|synagogue|temple|worship|parish|ministr/i;
+const SCHOOL_NAME = /school|academy|college|university|elementary|middle school|high school/i;
+const DEALER_NAME = /dealership|dealer|auto sales|motors\b|autoplex|auto mall|autonation|carmax|car max|carvana|automotive group/i;
+const PLAZA_NAME = /plaza|shopping|mall|marketplace|walmart|publix|target\b|home depot|kroger|costco|sam's club|supermarket|department store/i;
+const HOTEL_NAME = /hotel|inn\b|motel|suites|resort|casino|lodge/i;
+const APT_NAME = /apartments?|condos?|condominiums?|townhomes?|townhouses?|residences?|senior living|assisted living/i;
+
+function buildingKind(t, type, height, style, area) {
+  const name = String(t.name || '');
+  const b = type.toLowerCase();
+  const tags = [t.building, t.amenity, t.shop, t.office, t.tourism, t.leisure, t.healthcare, t.man_made, t.landuse]
+    .filter(Boolean).map((v) => String(v).toLowerCase()).join(' ');
+  if (t.amenity === 'fuel' || t.shop === 'fuel' || GAS_NAME.test(name)) return 'gas';
+  if (t.amenity === 'place_of_worship' || t.religion || /church|cathedral|chapel|mosque|synagogue|temple/.test(b) || CHURCH_NAME.test(name)) return 'church';
+  if (t.amenity === 'school' || t.amenity === 'college' || t.amenity === 'university' || t.amenity === 'kindergarten' || /school|college|university/.test(b) || SCHOOL_NAME.test(name)) return 'school';
+  if (t.shop === 'car' || /car_dealership|car sales|showroom/.test(tags) || DEALER_NAME.test(name)) return 'dealership';
+  if (t.tourism === 'hotel' || t.tourism === 'motel' || b === 'hotel' || /hotel|motel|resort|casino/.test(tags) || HOTEL_NAME.test(name)) return 'hotel';
+  if (t.shop === 'mall' || t.shop === 'department_store' || t.shop === 'supermarket' || /retail|supermarket|mall/.test(b) || PLAZA_NAME.test(name)) return 'plaza';
+  if (t.shop || /^(restaurant|fast_food|cafe|bar|bank|pharmacy|car_wash)$/.test(String(t.amenity || '')) || /convenience|variety_store|dollar|medical_supply/.test(tags)) return 'store';
+  if (t.office || b === 'office' || b === 'commercial' || b === 'company' || (height >= 14 && !/house|detached|apartments|residential|dormitory/.test(b))) return 'office';
+  if (/apartments|residential|dormitory/.test(b) || t.amenity === 'social_facility' || APT_NAME.test(name)) return 'apartment';
+  if (/industrial|warehouse|manufacture|factory|hangar|barn/.test(b) || t.landuse === 'industrial') return 'industrial';
+  if (/^(parking|garages?)$/.test(b) || t.amenity === 'parking') return 'garage';
+  if (/house|detached|bungalow|villa|farmhouse|semidetached|terrace|mobile_home|cabin|hut|shed/.test(b)) return 'home';
+  if (t.amenity === 'fire_station' || t.amenity === 'library' || t.amenity === 'events_venue' || t.amenity === 'community_centre' || t.healthcare || t.leisure || t.amenity === 'casino') return 'civic';
+  if (area < 260 && height <= 12) return 'home';
+  if (height >= 12 || area > 900) return 'office';
+  return 'generic';
+}
+
 // Joins open OSM way pieces into closed rings (for multipolygon buildings and areas).
 function joinRings(wayIds, wayById, nodes) {
   const segs = [];
@@ -420,8 +452,9 @@ async function main() {
       if (area > 120000) continue;
       const type = String(t.building || t['building:part'] || 'yes');
       const height = buildingHeight(t, type);
-      const style = buildingStyle(t, height, type);
-      buildings.push([Number(w.id), t.name || '', type, style, height, pts]);
+      const kind = buildingKind(t, type, height, buildingStyle(t, height, type), area);
+      const style = kind === 'home' ? 'house' : kind === 'church' ? 'church' : kind === 'gas' ? 'stucco' : buildingStyle(t, height, type);
+      buildings.push([Number(w.id), t.name || '', type, style, height, pts, kind]);
     }
 
     const kind = areaKind(t);
@@ -453,8 +486,9 @@ async function main() {
         if (area > 120000) continue;
         const type = String(t.building || t['building:part'] || 'yes');
         const height = buildingHeight(t, type);
-        const style = buildingStyle(t, height, type);
-        buildings.push([Number(r.id), t.name || '', type, style, height, pts]);
+        const kind = buildingKind(t, type, height, buildingStyle(t, height, type), area);
+        const style = kind === 'home' ? 'house' : kind === 'church' ? 'church' : kind === 'gas' ? 'stucco' : buildingStyle(t, height, type);
+        buildings.push([Number(r.id), t.name || '', type, style, height, pts, kind]);
       } else {
         const kind = areaKind(t);
         if (!kind) continue;
@@ -476,12 +510,13 @@ async function main() {
 
   console.log('Downloading real elevation grid...');
   const elevation = await fetchElevation(15, 19);
-  let overpass = { elements: [] };
-  try { overpass = await fetchProps(); } catch { /* keep the cached props below */ }
-  let props = collectProps(overpass.elements || []);
-  if (!props.length && Array.isArray(oldData?.props)) {
+  let props = Array.isArray(oldData?.props) && oldData.props.length ? oldData.props : [];
+  if (!props.length) {
+    let overpass = { elements: [] };
+    try { overpass = await fetchProps(); } catch { /* keep the cached props below */ }
+    props = collectProps(overpass.elements || []);
+  } else {
     console.log('Keeping the existing street props from the last build.');
-    props = oldData.props;
   }
 
   const data = {
@@ -509,12 +544,14 @@ async function main() {
   for (const r of roads) classes[r[2]] = (classes[r[2]] || 0) + 1;
   const styles = {};
   for (const b of buildings) styles[b[3]] = (styles[b[3]] || 0) + 1;
+  const bKinds = Object.create(null);
+  for (const b of buildings) bKinds[b[6]] = (bKinds[b[6]] || 0) + 1;
   const kinds = {};
   for (const a of filteredAreas) kinds[a[2]] = (kinds[a[2]] || 0) + 1;
   console.log(`Wrote ${path.relative(ROOT, OUT)} (${(size / 1024 / 1024).toFixed(2)} MB)`);
   const propKinds = { oak: 0, palm: 0, lamp: 0, hump: 0 };
   for (const p of props) propKinds[['oak', 'palm', 'lamp', 'hump'][p[0]]]++;
-  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, areas: filteredAreas.length, kinds, signals: signals.length, props: propKinds, waterways: waterways.length, skippedSmall });
+  console.log({ nodes: nodes.size, roads: roads.length, classes, buildings: buildings.length, styles, buildingKinds: bKinds, areas: filteredAreas.length, areaKinds: kinds, signals: signals.length, props: propKinds, waterways: waterways.length, skippedSmall });
 }
 
 main().catch((err) => { console.error(err); process.exit(1); });

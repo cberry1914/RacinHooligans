@@ -140,8 +140,8 @@ export class RaceMinimap {
     const radius = clamp(dist * 0.66 + 115, 170, 1900);
     const cx = player.x * 0.56 + pin.x * 0.44, cz = player.z * 0.56 + pin.z * 0.44;
     const viewLeft = cx - radius, viewTop = cz + radius;
-    // The 3D world is mirrored against the real map (facing north, east is on the left).
-    // Mirror the minimap in X so left and right on the map match what the driver sees.
+    // World x grows to the west, so this formula and the flipped base crop keep east on the
+    // right, matching both the real map and what the driver sees facing north.
     const px = (x: number) => (cx - x) / (2 * radius) * S + S / 2;
     const py = (z: number) => -(z - cz) / (2 * radius) * S + S / 2;
     const ppu = S / (2 * radius); // canvas pixels per metre
