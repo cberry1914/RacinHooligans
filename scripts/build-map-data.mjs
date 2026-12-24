@@ -283,6 +283,8 @@ const SCHOOL_NAME = /school|academy|college|university|elementary|middle school|
 const DEALER_NAME = /dealership|dealer|auto sales|motors\b|autoplex|auto mall|autonation|carmax|car max|carvana|automotive group/i;
 const PLAZA_NAME = /plaza|shopping|mall|marketplace|walmart|publix|target\b|home depot|kroger|costco|sam's club|supermarket|department store/i;
 const HOTEL_NAME = /hotel|inn\b|motel|suites|resort|casino|lodge/i;
+// Franchise fast-food and quick-service restaurant names.
+const FASTFOOD_NAME = /^(mcdonald'?s?|burger king|wendy'?s|taco bell|kfc|kentucky fried chicken|popeyes|subway|chick-?fil-?a|dunkin'?|starbucks|domino'?s|pizza hut|arby'?s|sonic\b|dairy queen|dq\b|papa john'?s|jimmy john'?s|firehouse subs|zaxby'?s|wingstop|checkers|rally'?s|hardee'?s|carl'?s jr|bojangles|culver'?s|five guys|whataburger|jack in the box|steak '?n'? shake|little caesars|jersey mike'?s|chipotle|qdoba|moe'?s southwest|church'?s chicken|pollo tropical|tijuana flats|pdq\b|smoothie king|jamba|baskin|dutch bros|scooter'?s|tropical smoothie|wingstreet|marco'?s pizza|hungry howie'?s|mos\b|moe'?s|fresh kitchen|bolay|waffle house)\b/i;
 const APT_NAME = /apartments?|condos?|condominiums?|townhomes?|townhouses?|residences?|senior living|assisted living/i;
 
 function buildingKind(t, type, height, style, area) {
@@ -296,6 +298,7 @@ function buildingKind(t, type, height, style, area) {
   if (t.shop === 'car' || /car_dealership|car sales|showroom/.test(tags) || DEALER_NAME.test(name)) return 'dealership';
   if (t.tourism === 'hotel' || t.tourism === 'motel' || b === 'hotel' || /hotel|motel|resort|casino/.test(tags) || HOTEL_NAME.test(name)) return 'hotel';
   if (t.shop === 'mall' || t.shop === 'department_store' || t.shop === 'supermarket' || /retail|supermarket|mall/.test(b) || PLAZA_NAME.test(name)) return 'plaza';
+  if (t.amenity === 'fast_food' || (t.amenity === 'restaurant' && FASTFOOD_NAME.test(name)) || FASTFOOD_NAME.test(name)) return 'fastfood';
   if (t.shop || /^(restaurant|fast_food|cafe|bar|bank|pharmacy|car_wash)$/.test(String(t.amenity || '')) || /convenience|variety_store|dollar|medical_supply/.test(tags)) return 'store';
   if (t.office || b === 'office' || b === 'commercial' || b === 'company' || (height >= 14 && !/house|detached|apartments|residential|dormitory/.test(b))) return 'office';
   if (/apartments|residential|dormitory/.test(b) || t.amenity === 'social_facility' || APT_NAME.test(name)) return 'apartment';
@@ -371,8 +374,10 @@ function areaKind(t) {
   if (t.natural === 'water' || t.water || t.waterway === 'riverbank' || t.landuse === 'reservoir' || t.landuse === 'basin') return 'water';
   if (/fairground/.test(all)) return 'event';
   if (/cemetery|grave_yard/.test(all)) return 'cemetery';
+  // Woodland: these areas are filled with trees only, no buildings or parking lots.
+  if (t.natural === 'wood' || t.natural === 'scrub' || t.landuse === 'forest') return 'wood';
   if (/pitch|stadium|playground|recreation_ground/.test(all)) return 'recreation';
-  if (/park|garden|grass|meadow|village_green|golf_course/.test(all)) return 'park';
+  if (/park|garden|grass|meadow|village_green|golf_course|farmland|orchard/.test(all)) return 'park';
   if (/industrial|railway/.test(all)) return 'industrial';
   if (/commercial|retail|casino/.test(all)) return 'commercial';
   if (/residential/.test(all)) return 'residential';

@@ -7,7 +7,7 @@ export interface MinimapRacer {
 }
 
 const BASE_COLORS: Record<string, string> = {
-  water: '#1d3d4d', park: '#1c3525', recreation: '#1c3525', event: '#213a29', cemetery: '#1e3024',
+  water: '#1d3d4d', park: '#1c3525', wood: '#12261b', recreation: '#1c3525', event: '#213a29', cemetery: '#1e3024',
   parking: '#2b3232', commercial: '#282d2b', industrial: '#272b2a', residential: '#16251d',
 };
 

@@ -53,24 +53,29 @@ export async function loadGooglePlacesCache(): Promise<GooglePlacesCache | null>
 }
 
 interface PlaceRule {
-  kind: string; style: 'brick' | 'concrete' | 'glass' | 'stucco' | 'industrial' | 'garage';
+  /** Name/type stored on the building when Google adds or claims it. */
+  kind: string;
+  /** 3D building kind used by the world when the building has no specific OSM kind. */
+  bKind: string;
+  style: 'brick' | 'concrete' | 'glass' | 'stucco' | 'industrial' | 'garage';
   height: number; width: number; depth: number; types: string[];
 }
 
 /** Rules in priority order: big landmarks claim a shared building before small shops. */
 const RULES: PlaceRule[] = [
-  { kind: 'casino', style: 'glass', height: 30, width: 34, depth: 24, types: ['casino'] },
-  { kind: 'hotel', style: 'glass', height: 24, width: 28, depth: 18, types: ['resort_hotel', 'hotel', 'motel', 'lodging'] },
-  { kind: 'venue', style: 'concrete', height: 15, width: 30, depth: 22, types: ['convention_center', 'event_venue', 'banquet_hall', 'arena', 'stadium', 'community_center'] },
-  { kind: 'mall', style: 'glass', height: 11, width: 28, depth: 20, types: ['shopping_mall', 'department_store', 'supermarket'] },
-  { kind: 'hospital', style: 'concrete', height: 15, width: 24, depth: 17, types: ['hospital', 'medical_center'] },
-  { kind: 'civic', style: 'concrete', height: 11, width: 22, depth: 16, types: ['museum', 'art_gallery', 'library', 'movie_theater', 'performing_arts_theater'] },
-  { kind: 'worship', style: 'concrete', height: 11, width: 18, depth: 13, types: ['church', 'hindu_temple', 'mosque', 'synagogue'] },
-  { kind: 'school', style: 'brick', height: 10, width: 24, depth: 14, types: ['school', 'primary_school', 'secondary_school', 'university'] },
-  { kind: 'office', style: 'concrete', height: 11, width: 20, depth: 15, types: ['corporate_office', 'local_government_office', 'courthouse', 'city_hall', 'post_office', 'police', 'fire_station', 'bank'] },
-  { kind: 'industrial', style: 'industrial', height: 8, width: 22, depth: 15, types: ['fitness_center', 'gym', 'storage'] },
-  { kind: 'store', style: 'brick', height: 6.5, width: 16, depth: 12, types: ['store', 'convenience_store', 'pharmacy', 'gas_station', 'car_dealer', 'car_repair', 'car_wash'] },
-  { kind: 'food', style: 'brick', height: 6, width: 13, depth: 10, types: ['restaurant', 'bar', 'cafe', 'bakery', 'night_club', 'medical_clinic'] },
+  { kind: 'casino', bKind: 'hotel', style: 'glass', height: 30, width: 34, depth: 24, types: ['casino'] },
+  { kind: 'hotel', bKind: 'hotel', style: 'glass', height: 24, width: 28, depth: 18, types: ['resort_hotel', 'hotel', 'motel', 'lodging'] },
+  { kind: 'venue', bKind: 'civic', style: 'concrete', height: 15, width: 30, depth: 22, types: ['convention_center', 'event_venue', 'banquet_hall', 'arena', 'stadium', 'community_center'] },
+  { kind: 'mall', bKind: 'plaza', style: 'glass', height: 11, width: 28, depth: 20, types: ['shopping_mall', 'department_store', 'supermarket'] },
+  { kind: 'hospital', bKind: 'civic', style: 'concrete', height: 15, width: 24, depth: 17, types: ['hospital', 'medical_center'] },
+  { kind: 'civic', bKind: 'civic', style: 'concrete', height: 11, width: 22, depth: 16, types: ['museum', 'art_gallery', 'library', 'movie_theater', 'performing_arts_theater'] },
+  { kind: 'worship', bKind: 'church', style: 'concrete', height: 11, width: 18, depth: 13, types: ['church', 'hindu_temple', 'mosque', 'synagogue'] },
+  { kind: 'school', bKind: 'school', style: 'brick', height: 10, width: 24, depth: 14, types: ['school', 'primary_school', 'secondary_school', 'university'] },
+  { kind: 'office', bKind: 'office', style: 'concrete', height: 11, width: 20, depth: 15, types: ['corporate_office', 'local_government_office', 'courthouse', 'city_hall', 'post_office', 'police', 'fire_station', 'bank'] },
+  { kind: 'industrial', bKind: 'store', style: 'industrial', height: 8, width: 22, depth: 15, types: ['fitness_center', 'gym', 'storage'] },
+  { kind: 'store', bKind: 'store', style: 'brick', height: 6.5, width: 16, depth: 12, types: ['store', 'convenience_store', 'pharmacy', 'gas_station', 'car_dealer', 'car_repair', 'car_wash'] },
+  { kind: 'fastfood', bKind: 'fastfood', style: 'brick', height: 5.2, width: 14, depth: 11, types: ['fast_food_restaurant', 'hamburger_restaurant', 'pizza_restaurant', 'sandwich_shop', 'chicken_restaurant', 'mexican_restaurant', 'donut_shop', 'coffee_shop', 'ice_cream_shop', 'diner'] },
+  { kind: 'food', bKind: 'store', style: 'brick', height: 6, width: 13, depth: 10, types: ['restaurant', 'bar', 'cafe', 'bakery', 'night_club', 'medical_clinic'] },
 ];
 
 function classifyPlace(place: GooglePlace): PlaceRule | null {
@@ -193,6 +198,8 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
         bld[3] = rule.style;
         if (bld[4] < rule.height) bld[4] = rule.height;
       }
+      // Upgrade vague OSM kinds (generic block or plain shop) to the Google use, for example fast food.
+      if (!bld[6] || bld[6] === 'generic' || (bld[6] === 'store' && rule.bKind === 'fastfood')) bld[6] = rule.bKind;
       // The mapped footprint keeps its real shape. Only the name, use and height come from Google.
       void rec;
       stats.matched++;
@@ -216,7 +223,7 @@ export function applyGooglePlaces(data: MapData, places: GooglePlace[]): PlacesM
       }
     }
     if (!pts) continue;
-    const tuple: BuildingTuple = [nextId++, name, rule.kind, rule.style, rule.height, pts];
+    const tuple: BuildingTuple = [nextId++, name, rule.kind, rule.style, rule.height, pts, rule.bKind];
     data.buildings.push(tuple);
     placed.push({ idx: data.buildings.length - 1, cx: pos.x, cz: pos.z, r });
     stats.added++;

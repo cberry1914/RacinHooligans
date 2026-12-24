@@ -104,7 +104,7 @@ function streetViewPhotoUrl(pin: LL, heading: number): string | null {
 }
 
 const AREA_FILL: Record<string, string> = {
-  water: '#153b4d', parking: '#232e2c', event: '#193829', park: '#173223', recreation: '#193728',
+  water: '#153b4d', parking: '#232e2c', event: '#193829', park: '#173223', recreation: '#193728', wood: '#12251a',
   cemetery: '#172c21', commercial: '#242d2a', industrial: '#222b28', residential: '#12211a',
 };
 

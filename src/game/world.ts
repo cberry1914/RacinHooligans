@@ -274,6 +274,8 @@ function addGableRoof(pitched: GeoBuilder, gable: GeoBuilder, obb: OBB, baseY: n
   gable.tri(C, B, R2, [uv(C), uv(B), uv(R2)], [-ax, 0, -az]);
 }
 
+const FASTFOOD_RE = /^(mcdonald'?s?|burger king|wendy'?s|taco bell|kfc|kentucky fried chicken|popeyes|subway|chick-?fil-?a|dunkin'?|starbucks|domino'?s|pizza hut|arby'?s|sonic\b|dairy queen|dq\b|papa john'?s|jimmy john'?s|firehouse subs|zaxby'?s|wingstop|checkers|hardee'?s|bojangles|culver'?s|five guys|whataburger|jack in the box|steak '?n'? shake|little caesars|jersey mike'?s|chipotle|qdoba|church'?s chicken|waffle house)\b/i;
+
 /** Fallback classifier for older map data with no kind field. */
 function inferBuildingKind(name: string, type: string, height: number, area: number): string {
   const n = name.toLowerCase(), t = type.toLowerCase();
@@ -283,6 +285,7 @@ function inferBuildingKind(name: string, type: string, height: number, area: num
   if (/dealership|dealer|auto sales|motors\b/.test(n)) return 'dealership';
   if (/hotel|inn\b|motel|suites|resort|casino/.test(n)) return 'hotel';
   if (/plaza|shopping|mall|walmart|publix|supermarket/.test(n + ' ' + t)) return 'plaza';
+  if (FASTFOOD_RE.test(name) || /fast_food/.test(t)) return 'fastfood';
   if (/retail|commercial|office/.test(t) || height >= 14) return 'office';
   if (/apartments|residential|dormitory/.test(t)) return 'apartment';
   if (/industrial|warehouse|manufacture|factory|hangar|barn/.test(t)) return 'industrial';
@@ -856,7 +859,7 @@ export class RaceWorld {
   // ---------------------------------------------------------------- areas
   private buildAreas() {
     const builders: Record<string, GeoBuilder> = {
-      parking: new GeoBuilder(), water: new GeoBuilder(), green: new GeoBuilder(),
+      parking: new GeoBuilder(), water: new GeoBuilder(), green: new GeoBuilder(), wood: new GeoBuilder(),
       development: new GeoBuilder(), residential: new GeoBuilder(),
     };
     for (const area of this.data.areas) {
@@ -875,6 +878,7 @@ export class RaceWorld {
       if (kind === 'parking') { bKey = 'parking'; lift = 0.075; uvScale = 12; }
       else if (kind === 'water') { bKey = 'water'; lift = 0.045; uvScale = 14; }
       else if (kind === 'park' || kind === 'recreation' || kind === 'event' || kind === 'cemetery') { bKey = 'green'; }
+      else if (kind === 'wood') { bKey = 'wood'; lift = 0.04; uvScale = 15; }
       else if (kind === 'commercial' || kind === 'industrial') { bKey = 'development'; lift = 0.038; uvScale = 11; }
       else if (kind === 'residential') { bKey = 'residential'; lift = 0.022; uvScale = 16; }
       const contour = pts.map((p) => new THREE.Vector2(p.x, p.z));
@@ -914,8 +918,10 @@ export class RaceWorld {
     add(builders.parking, new THREE.MeshStandardMaterial({ map: parkingTexture(), roughness: 0.96, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     add(builders.water, new THREE.MeshStandardMaterial({ map: waterTexture(), roughness: 0.18, metalness: 0.25, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     add(builders.green, new THREE.MeshStandardMaterial({ map: grassTexture(), color: 0xa9bd7f, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    add(builders.wood, new THREE.MeshStandardMaterial({ map: grassTexture(), color: 0x7f9a63, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
     add(builders.residential, new THREE.MeshStandardMaterial({ map: grassTexture(), color: 0xc6d2a5, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
-    add(builders.development, new THREE.MeshStandardMaterial({ map: sidewalkTexture(), color: 0xbcb6a8, roughness: 0.98, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    // Open commercial and industrial land stays grass where no building or parking lot covers it.
+    add(builders.development, new THREE.MeshStandardMaterial({ map: grassTexture(), color: 0xb6c28c, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
   }
 
   // ---------------------------------------------------------------- roads
@@ -1249,8 +1255,7 @@ export class RaceWorld {
     const roofB: Record<string, GeoBuilder> = {};
     const styles: FacadeStyle[] = ['brick', 'concrete', 'glass', 'stucco', 'industrial', 'garage', 'house', 'church'];
     for (const s of styles) { wallB[s] = new GeoBuilder(); roofB[s] = new GeoBuilder(); }
-    const named: { name: string; x: number; z: number; y: number; area: number; height: number }[] = [];
-    const facadeNamed: { name: string; pts: Vec2[]; base: number; height: number }[] = [];
+    const facadeNamed: { name: string; pts: Vec2[]; base: number; height: number; kind: string }[] = [];
     // Types and names that mark a home or apartment block, not a public place.
     const RESIDENTIAL_TYPE = /house|detached|bungalow|villa|farmhouse|apartments?|residential|dormitory|semidetached|terrace|mobile_home/i;
     const RESIDENTIAL_NAME = /\b(apartments?|apts?|residences?|condos?|condominiums?|townhomes?|townhouses?|villas?|duplex(es)?|mobile home|assisted living|senior living|nursing home)\b/i;
@@ -1274,6 +1279,17 @@ export class RaceWorld {
       }
     };
     for (const bld of this.data.buildings) addFootprint(bld[5].map((p) => projectLngLat(p)));
+    // Woodland areas: no buildings stand inside a mapped wood.
+    const woodPolys: Vec2[][] = [];
+    for (const area of this.data.areas) {
+      if (area[2] !== 'wood') continue;
+      const poly = area[3].map((p) => projectLngLat(p));
+      if (poly.length >= 3) woodPolys.push(poly);
+    }
+    const inWood = (x: number, z: number): boolean => {
+      for (const poly of woodPolys) if (pointInPolygon(x, z, poly)) return true;
+      return false;
+    };
 
     /** Adds one building to the merged walls, roof and collision grid. */
     const emit = (pts: Vec2[], name: string, rawStyle: FacadeStyle, height: number, residential = false) => {
@@ -1313,8 +1329,7 @@ export class RaceWorld {
         ], [0, 1, 0]);
       }
       this.addBuildingCollision(pts, base, height, name);
-      if (name && area > 280 && height >= 7) named.push({ name, x: c.x, z: c.z, y: roofY, area, height });
-      if (name && !residential && name.length <= 44 && area >= 40 && height >= 4.2) facadeNamed.push({ name, pts, base, height });
+      if (name && !residential && name.length <= 44 && area >= 40 && height >= 4.2) facadeNamed.push({ name, pts, base, height, kind: '' });
     };
 
     // Typed assets: each kind gets its own shape details (roof, steeple, canopy, awnings, rooftop units).
@@ -1502,6 +1517,36 @@ export class RaceWorld {
         addBox(dB('red'), pyl.x + px * 0.1, base + 7.4, pyl.z + pz * 0.1, 1.9, 1.2, 0.2, yaw);
         addBox(dB('yellow'), pyl.x + px * 0.1, base + 6.0, pyl.z + pz * 0.1, 1.7, 0.9, 0.2, yaw);
         totalH = wallH + rimH;
+      } else if (kind === 'fastfood') {
+        wallH = clamp(rawH, 3.8, 5.4);
+        style = baseStyle === 'brick' || baseStyle === 'stucco' ? baseStyle : 'brick';
+        const roofY = wallsOf(pts, style, wallH, base);
+        flatRoofOf(pts, style, roofY);
+        const rimH = 0.75;
+        // Brand-colored fascia band around the roofline and a yellow logo stripe.
+        addBox(dB('red'), obb.cx, roofY + rimH / 2, obb.cz, obb.len + 0.35, rimH, obb.wid + 0.35, yaw);
+        addBox(dB('yellow'), obb.cx, roofY - 0.18, obb.cz, obb.len + 0.5, 0.24, obb.wid + 0.5, yaw);
+        // Drive-thru canopy on the front side with two posts and a menu board.
+        const canW = clamp(obb.len * 0.42, 4.0, 7.5);
+        const canC = obb.wid / 2 + 2.0;
+        const cp = at(obb.len * 0.16, canC);
+        addBox(dB('white'), cp.x, base + 3.3, cp.z, canW, 0.32, 3.2, yaw);
+        addBox(dB('red'), cp.x, base + 3.12, cp.z, canW + 0.1, 0.36, 3.32, yaw);
+        for (const s of [-1, 1]) {
+          const post = at(obb.len * 0.16 + s * (canW / 2 - 0.35), canC + 1.3);
+          addBox(dB('metal'), post.x, base + 1.65, post.z, 0.26, 3.3, 0.26, yaw);
+        }
+        const menu = at(-obb.len * 0.28, canC + 0.2);
+        addBox(dB('dark'), menu.x, base + 1.25, menu.z, 1.9, 1.5, 0.24, yaw);
+        // Tall roadside sign pylon near the front corner.
+        const pyl = at(obb.len / 2 + 1.4, obb.wid / 2 + 3.2);
+        for (const s of [-1, 1]) {
+          const pp = at(obb.len / 2 + 1.4 + s * 0.9, obb.wid / 2 + 3.2);
+          addBox(dB('metal'), pp.x, base + 4.2, pp.z, 0.3, 8.4, 0.3, yaw);
+        }
+        addBox(dB('red'), pyl.x, base + 7.6, pyl.z, 2.8, 2.8, 0.42, yaw);
+        addBox(dB('yellow'), pyl.x, base + 5.7, pyl.z, 2.4, 1.0, 0.42, yaw);
+        totalH = wallH + rimH;
       } else if (kind === 'store') {
         wallH = clamp(rawH, 3.8, 6.8);
         style = baseStyle === 'glass' ? 'concrete' : baseStyle;
@@ -1544,8 +1589,7 @@ export class RaceWorld {
       }
 
       this.addBuildingCollision(pts, base, totalH, name);
-      if (name && area > 280 && totalH >= 7) named.push({ name, x: c.x, z: c.z, y: base + totalH, area, height: totalH });
-      if (name && !residential && name.length <= 44 && area >= 40 && totalH >= 4.2) facadeNamed.push({ name, pts, base, height: wallH });
+      if (name && !residential && name.length <= 44 && area >= 40 && totalH >= 4.2) facadeNamed.push({ name, pts, base, height: wallH, kind });
       if (kind !== 'home' && kind !== 'generic' && kind !== 'industrial' && kind !== 'garage') {
         typedList.push({ pts, c, base, height: totalH, kind, obb, area });
       }
@@ -1580,6 +1624,7 @@ export class RaceWorld {
       if (area < 14) continue;
       const c = polygonCentroid(pts);
       if (!this.nearRoute(c.x, c.z, corridorRadius)) continue;
+      if (inWood(c.x, c.z)) continue;
       // A mapped roof or hall right on the race line would block the karts; leave it out.
       if (onRoute(pts)) continue;
       const rawH = bld[4];
@@ -1604,7 +1649,7 @@ export class RaceWorld {
     const industrialAreas: AreaPoly[] = [];
     for (const area of this.data.areas) {
       const poly = area[3].map((p) => projectLngLat(p));
-      if (['park', 'recreation', 'event', 'cemetery', 'water'].includes(area[2])) blockedAreas.push(rectOf(poly));
+      if (['park', 'wood', 'recreation', 'event', 'cemetery', 'water'].includes(area[2])) blockedAreas.push(rectOf(poly));
       else if (area[2] === 'residential') residentialAreas.push(rectOf(poly));
       else if (area[2] === 'commercial') commercialAreas.push(rectOf(poly));
       else if (area[2] === 'industrial') industrialAreas.push(rectOf(poly));
@@ -1806,21 +1851,24 @@ export class RaceWorld {
     }
     this.typedBuildings = typedList;
 
-    // Rooftop name signs for the most significant landmarks.
-    named.sort((a, b) => b.area * b.height - a.area * a.height);
-    const usedNames = new Set<string>();
-    for (const n of named) {
-      if (this.hotspots.length >= 11) break;
-      const key = n.name.toLowerCase();
-      if (usedNames.has(key)) continue;
-      usedNames.add(key);
-      if (n.name.length > 38) continue;
-      const tex = makeTextTexture(n.name.toUpperCase(), { width: 1024, height: 128, background: 'rgba(17,27,21,0.92)', color: '#f2f1e4', border: 'rgba(210,170,86,0.8)' });
+    // Big floating name labels above every named non-residential building near the route, so the
+    // place name stays readable from far away. The same name is also painted large on its walls.
+    const labelTex = new Map<string, THREE.CanvasTexture>();
+    const facadeEntries = facadeNamed
+      .map((b) => ({ ...b, c: polygonCentroid(b.pts), area: polygonArea(b.pts) }))
+      .sort((a, b) => b.area - a.area);
+    for (const n of facadeEntries) {
+      if (this.hotspots.length >= 170) break;
+      let tex = labelTex.get(n.name);
+      if (!tex) {
+        tex = makeTextTexture(n.name.toUpperCase(), { width: 1024, height: 128, background: 'rgba(17,27,21,0.92)', color: '#f2f1e4', border: 'rgba(210,170,86,0.85)' });
+        labelTex.set(n.name, tex);
+      }
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
       const sp = new THREE.Sprite(mat);
-      const w = clamp(n.name.length * 0.52 + 3, 8, 22);
+      const w = clamp(n.name.length * 0.95 + 5, 12, 40);
       sp.scale.set(w, w * 0.125, 1);
-      sp.position.set(n.x, n.y + 2.1, n.z);
+      sp.position.set(n.c.x, n.base + n.height + 3.6, n.c.z);
       this.scene.add(sp);
       this.hotspots.push(sp);
     }
@@ -1831,13 +1879,13 @@ export class RaceWorld {
     const signTex = new Map<string, THREE.CanvasTexture>();
     const signMats = new Map<string, THREE.MeshBasicMaterial>();
     let signCount = 0;
-    for (const b of facadeNamed) {
-      if (signCount >= 360) break;
+    for (const b of facadeEntries) {
+      if (signCount >= 420) break;
       let mat = signMats.get(b.name);
       if (!mat) {
         let tex = signTex.get(b.name);
         if (!tex) {
-          tex = makeTextTexture(b.name.toUpperCase(), { width: 1024, height: 128, background: 'rgba(17,27,21,0.94)', color: '#f5f1e2', border: 'rgba(210,170,86,0.9)' });
+          tex = makeTextTexture(b.name.toUpperCase(), { width: 1024, height: 160, background: 'rgba(17,27,21,0.94)', color: '#f5f1e2', border: 'rgba(210,170,86,0.9)' });
           signTex.set(b.name, tex);
         }
         mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
@@ -1850,17 +1898,18 @@ export class RaceWorld {
         area2 += a.x * c.z - c.x * a.z;
       }
       const orient = area2 >= 0 ? 1 : -1;
-      for (let i = 0; i < b.pts.length && signCount < 360; i++) {
+      for (let i = 0; i < b.pts.length && signCount < 420; i++) {
         const a = b.pts[i], c = b.pts[(i + 1) % b.pts.length];
         const len = Math.hypot(c.x - a.x, c.z - a.z);
-        if (len < 4) continue;
+        if (len < 3.5) continue;
         const nx = orient * (c.z - a.z) / len, nz = -orient * (c.x - a.x) / len;
-        // Keep the 8:1 text aspect and stay on the wall below the roof.
-        const w = Math.min(clamp(len * 0.8, 4.8, 15), b.height * 0.42 * 8);
-        if (w < 3.6) continue;
-        const h = w / 8;
+        // Large 6.4:1 text signs high on the wall, so they read from far down the street.
+        const w = Math.min(clamp(len * 0.95, 9, 30), len + 2.5, b.height * 0.55 * 6.4);
+        if (w < 5) continue;
+        const h = w / 6.4;
         const mx = (a.x + c.x) / 2 + nx * 0.22, mz = (a.z + c.z) / 2 + nz * 0.22;
-        const my = b.base + clamp(b.height * 0.62, h / 2 + 0.4, b.height - h / 2 - 0.3);
+        const minMy = h / 2 + 0.45, maxMy = b.height - h / 2 - 0.2;
+        const my = b.base + (maxMy > minMy ? clamp(b.height * 0.72, minMy, maxMy) : b.height / 2);
         const sign = new THREE.Mesh(signGeo, mat);
         sign.scale.set(w, h, 1);
         sign.position.set(mx, my, mz);
@@ -1877,9 +1926,20 @@ export class RaceWorld {
     if (!this.typedBuildings.length) return;
     const b = new GeoBuilder();
     const depthFor: Record<string, number> = {
-      plaza: 19, dealership: 20, school: 18, store: 13, office: 15, hotel: 14, apartment: 12, church: 13, gas: 11, civic: 12,
+      plaza: 19, dealership: 20, school: 18, store: 13, office: 15, hotel: 14, apartment: 12, church: 13, gas: 11, civic: 12, fastfood: 12,
     };
-    const maxLots = 70;
+    const maxLots = 150;
+    // Woodland, parks, water and other mapped open land never get a new parking lot.
+    const blocked: Vec2[][] = [];
+    for (const area of this.data.areas) {
+      if (['park', 'wood', 'recreation', 'event', 'cemetery', 'water'].includes(area[2])) {
+        blocked.push(area[3].map((p) => projectLngLat(p)));
+      }
+    }
+    const inBlocked = (x: number, z: number): boolean => {
+      for (const poly of blocked) if (pointInPolygon(x, z, poly)) return true;
+      return false;
+    };
     let count = 0;
     const marginX = this.terrainHalfW - 22, marginZ = this.terrainHalfD - 22;
     const inside = (p: Vec2) => Math.abs(p.x - this.worldCenter.x) <= marginX && Math.abs(p.z - this.worldCenter.z) <= marginZ;
@@ -1906,6 +1966,7 @@ export class RaceWorld {
       samples.push(polygonCentroid(poly));
       for (const p of samples) {
         if (!inside(p)) return false;
+        if (inBlocked(p.x, p.z)) return false;
         if (inExistingParking(p.x, p.z)) return false;
         if (!roadClear(p.x, p.z, 1.6)) return false;
         if (this.routeDist(p.x, p.z) < 4.2) return false;
@@ -1928,8 +1989,8 @@ export class RaceWorld {
     for (const tb of sorted) {
       if (count >= maxLots) break;
       const depth = depthFor[tb.kind];
-      if (!depth || tb.area < 130 || tb.obb.len < 7) continue;
-      if (!this.nearRoute(tb.c.x, tb.c.z, 420)) continue;
+      if (!depth || tb.area < 110 || tb.obb.len < 7) continue;
+      if (!this.nearRoute(tb.c.x, tb.c.z, 500)) continue;
       const obb = tb.obb;
       const px = -obb.az, pz = obb.ax;
       const sides = [
@@ -2298,7 +2359,7 @@ export class RaceWorld {
       return false;
     };
     const tryAdd = (x: number, z: number, forcePalm = false, real = false) => {
-      if (oaks.length + palms.length >= 560) return;
+      if (oaks.length + palms.length >= 1500) return;
       if (Math.abs(x - this.worldCenter.x) > this.terrainHalfW - 25 || Math.abs(z - this.worldCenter.z) > this.terrainHalfD - 25) return;
       if (!this.nearRoute(x, z, this.sceneryNear - 20)) return;
       if (occupied(x, z, real ? 3.6 : 5.5)) return;
@@ -2350,6 +2411,21 @@ export class RaceWorld {
         }
         acc = (d - (s - 13)) % 13;
         prev = p;
+      }
+    }
+    // Woodland from OpenStreetMap: fill each wood area completely with trees.
+    for (const area of this.data.areas) {
+      if (area[2] !== 'wood') continue;
+      const poly = area[3].map((p) => projectLngLat(p));
+      const c = polygonCentroid(poly);
+      if (!this.nearRoute(c.x, c.z, this.sceneryNear + 60)) continue;
+      const ar = polygonArea(poly);
+      const tries = Math.min(320, Math.max(12, Math.floor(ar / 55)));
+      const xs = poly.map((p) => p.x), zs = poly.map((p) => p.z);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+      for (let k = 0; k < tries; k++) {
+        const x = minX + rng() * (maxX - minX), z = minZ + rng() * (maxZ - minZ);
+        if (pointInPolygon(x, z, poly)) tryAdd(x, z, false);
       }
     }
     // Park and event-ground trees.

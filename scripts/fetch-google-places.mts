@@ -30,7 +30,7 @@ const MAX_RESULTS = 20;
 // Places API (New) Table A types that match real buildings on a street (max 50 types per call).
 const INCLUDED_TYPES = [
   'casino', 'hotel', 'resort_hotel', 'motel', 'lodging', 'event_venue', 'convention_center',
-  'banquet_hall', 'community_center', 'arena', 'stadium', 'museum', 'art_gallery', 'movie_theater',
+  'banquet_hall', 'community_center', 'arena', 'stadium', 'museum', 'fast_food_restaurant', 'movie_theater',
   'library', 'performing_arts_theater', 'school', 'primary_school', 'secondary_school', 'university',
   'church', 'hindu_temple', 'mosque', 'synagogue', 'hospital', 'medical_center', 'medical_clinic',
   'fitness_center', 'shopping_mall', 'department_store', 'supermarket', 'store', 'convenience_store',
